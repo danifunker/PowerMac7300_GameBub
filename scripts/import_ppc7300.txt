@@ -1,0 +1,56 @@
+rtl/ppc7300/ is imported by scripts/import_ppc7300.py - do not edit it by hand.
+Change the MiSTer source (or the patches in the script) and re-import.
+
+source: ..\MacPPC7300_MiSTer
+commit: c5a540f49d7a131ac676435321452ef51bbd4d68
+
+order:
+  DSPPC604_pkg.sv
+  DSPPC604_decode.sv
+  DSPPC604_alu.sv
+  DSPPC604_mul.sv
+  DSPPC604_div.sv
+  DSPPC604_int_unit.sv
+  DSPPC604_lzc.sv
+  DSPPC604_fpu.sv
+  DSPPC604_mem_unit.sv
+  DSPPC604_mmu.sv
+  DSPPC604_cache_ram.sv
+  DSPPC604_cache.sv
+  DSPPC604_memcdc.sv
+  DSPPC604_fpscr.sv
+  DSPPC604_seq.sv
+  DSPPC604_perf.sv
+  DSPPC604.sv
+  MacPPC7300_pkg.sv
+  MacPPC7300_pcicfg.sv
+  MacPPC7300_vramwc.sv
+  MacPPC7300_escc.sv
+  MacPPC7300_swim3.sv
+  MacPPC7300_fdblk.sv
+  MacPPC7300_dbdma.sv
+  MacPPC7300_awacs.sv
+  MacPPC7300_adc.sv
+  MacPPC7300_mace.sv
+  MacPPC7300_enet.sv
+  MacPPC7300_ddrarb.sv
+  MacPPC7300_trace.sv
+  MacPPC7300_nvsave.sv
+  MacPPC7300_mesh.sv
+  MacPPC7300_scsibus.sv
+  MacPPC7300_cdaudio.sv
+  MacPPC7300_scsidisk.sv
+  MacPPC7300_sc53c94.sv
+  MacPPC7300_radacal.sv
+  MacPPC7300_athens.sv
+  MacPPC7300_control.sv
+  MacPPC7300_video.sv
+  MacPPC7300_gc.sv
+  MacPPC7300_bootrom.sv
+  MacPPC7300_hc05.sv
+  MacPPC7300_cudarom.sv
+  MacPPC7300_cuda.sv
+  MacPPC7300_adb.sv
+  MacPPC7300_machine.sv
+  MacPPC7300_l2.sv
+  MacPPC7300_system.sv

@@ -40,16 +40,39 @@ always_ff @(posedge clk) begin
 		if (we[s]) ram[waddr][32*s +: 32] <= d[32*s +: 32];
 end
 `else
-// Game Bub (Vivado): the asymmetric simple-dual-port RAM of UG901, a wide
-// write as four narrow writes at {waddr, slot}, a narrow registered read.
-// Same contents and read-during-write (old data) as MiSTer's altsyncram.
-(* ram_style = "block" *) logic [31:0] ram [4 << IDXW];
-always_ff @(posedge clk) begin
-	for (int s = 0; s < 4; s++)
-		if (we[s]) ram[{waddr, s[1:0]}] <= d[32*s +: 32];
+// Game Bub (Vivado). Xilinx block RAM has no 128-bit write port: a 128-bit
+// row costs two RAMB36 (or four RAMB18) whatever the depth up to 512, so
+// below 256 sets the RAM is LUT RAM, from 256 sets block RAM. Both read the
+// old data when the row read is being written, as MiSTer's altsyncram.
+if (IDXW < 8) begin : lut
+	// four word-wide RAMs, one per slot, read asynchronously and the word
+	// picked before the register: q is a register, as in the altsyncram
+	wire [31:0] rd [4];
+	for (genvar s = 0; s < 4; s++) begin : slot
+		(* ram_style = "distributed" *) logic [31:0] m [1 << IDXW];
+		always_ff @(posedge clk)
+			if (we[s]) m[waddr] <= d[32*s +: 32];
+		assign rd[s] = m[raddr[IDXW+1:2]];
+	end
+	always_ff @(posedge clk)
+		q <= rd[raddr[1:0]];
 end
-always_ff @(posedge clk)
-	q <= ram[raddr];
+else begin : bram
+	// one 128-bit row a set, a word-wide write enable each slot; the row is
+	// read and its word picked after the RAM (a LUT behind the block RAM)
+	(* ram_style = "block" *) logic [127:0] m [1 << IDXW];
+	logic [127:0] row_q;
+	logic [1:0]   slot_q;
+	always_ff @(posedge clk) begin
+		for (int s = 0; s < 4; s++)
+			if (we[s]) m[waddr][32*s +: 32] <= d[32*s +: 32];
+	end
+	always_ff @(posedge clk) begin
+		row_q  <= m[raddr[IDXW+1:2]];
+		slot_q <= raddr[1:0];
+	end
+	assign q = row_q[32*slot_q +: 32];
+end
 `endif
 
 endmodule

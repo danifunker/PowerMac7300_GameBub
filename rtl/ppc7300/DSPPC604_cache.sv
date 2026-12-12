@@ -118,7 +118,7 @@ typedef struct packed {
 // odd words, each giving the one word asked for: a read gives the word
 // addressed and the next, which a wide access wants, without picking them
 // out of the line; word 0 of a line is the lowest address, bits 255-224)
-(* ramstyle = "no_rw_check" *) tag_t tag_mem [WAYS][SETS];
+// (Game Bub: the tag RAMs are one flat array per way, in the generate below)
 tag_t         tag_q  [WAYS];
 tag_t         tag_ram_q [WAYS];
 logic [31:0]  even_q [WAYS], odd_q [WAYS];
@@ -149,10 +149,11 @@ tag_t            l_tag_wd, wr_tag_wd;
 logic [255:0]    l_data_wd, wr_data_wd;
 logic            l_dzero, l_dwide;     // l_data_wd is zero (dcbz); ... has a wide store's second word
 
-always_ff @(posedge clk) begin
-	for (int w = 0; w < WAYS; w++) begin
-		tag_ram_q[w] <= tag_mem[w][rd_idx];
-		if (tag_we[w]) tag_mem[w][wr_idx] <= tag_wd;
+for (genvar tw = 0; tw < WAYS; tw++) begin : tagway
+	(* ramstyle = "no_rw_check" *) logic [$bits(tag_t)-1:0] tag_mem [SETS];
+	always_ff @(posedge clk) begin
+		tag_ram_q[tw] <= tag_mem[rd_idx];
+		if (tag_we[tw]) tag_mem[wr_idx] <= tag_wd;
 	end
 end
 

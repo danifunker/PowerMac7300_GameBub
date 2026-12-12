@@ -34,7 +34,14 @@ read_verilog -sv [file join $root syn fit fit_top.sv]
 
 set cpu_hz [expr {int(1e9 / $cpu_ns)}]
 set gargs [list -generic CPU_HZ=$cpu_hz]
-foreach g $generics { lappend gargs -generic $g }
+# vivado.bat goes through cmd.exe, which splits NAME=VALUE at the "=":
+# take either form.
+for {set i 0} {$i < [llength $generics]} {incr i} {
+	set g [lindex $generics $i]
+	if {[string first = $g] < 0} { incr i; set g "$g=[lindex $generics $i]" }
+	lappend gargs -generic $g
+}
+set generics [lrange $gargs 2 end]
 puts "FIT $tag: cpu $cpu_ns ns, mem $mem_ns ns, $generics"
 synth_design -mode out_of_context -part xc7a100tcsg324-1 -top fit_top {*}$gargs \
 	-flatten_hierarchy rebuilt -directive Default

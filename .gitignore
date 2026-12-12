@@ -8,6 +8,8 @@
 vivado*.log
 vivado_pid*.str
 webtalk*
+clockInfo.txt
+dfx_runtime.txt
 usage_statistics_webtalk.*
 
 # --- Simulation --------------------------------------------------------------

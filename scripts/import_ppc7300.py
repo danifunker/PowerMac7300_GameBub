@@ -72,22 +72,45 @@ always_ff @(posedge clk) begin
 		if (we[s]) ram[waddr][32*s +: 32] <= d[32*s +: 32];
 end
 `else
-// Game Bub (Vivado): the asymmetric simple-dual-port RAM of UG901, a wide
-// write as four narrow writes at {waddr, slot}, a narrow registered read.
-// Same contents and read-during-write (old data) as MiSTer's altsyncram.
-(* ram_style = "block" *) logic [31:0] ram [4 << IDXW];
-always_ff @(posedge clk) begin
-	for (int s = 0; s < 4; s++)
-		if (we[s]) ram[{waddr, s[1:0]}] <= d[32*s +: 32];
+// Game Bub (Vivado). Xilinx block RAM has no 128-bit write port: a 128-bit
+// row costs two RAMB36 (or four RAMB18) whatever the depth up to 512, so
+// below 256 sets the RAM is LUT RAM, from 256 sets block RAM. Both read the
+// old data when the row read is being written, as MiSTer's altsyncram.
+if (IDXW < 8) begin : lut
+	// four word-wide RAMs, one per slot, read asynchronously and the word
+	// picked before the register: q is a register, as in the altsyncram
+	wire [31:0] rd [4];
+	for (genvar s = 0; s < 4; s++) begin : slot
+		(* ram_style = "distributed" *) logic [31:0] m [1 << IDXW];
+		always_ff @(posedge clk)
+			if (we[s]) m[waddr] <= d[32*s +: 32];
+		assign rd[s] = m[raddr[IDXW+1:2]];
+	end
+	always_ff @(posedge clk)
+		q <= rd[raddr[1:0]];
 end
-always_ff @(posedge clk)
-	q <= ram[raddr];
+else begin : bram
+	// one 128-bit row a set, a word-wide write enable each slot; the row is
+	// read and its word picked after the RAM (a LUT behind the block RAM)
+	(* ram_style = "block" *) logic [127:0] m [1 << IDXW];
+	logic [127:0] row_q;
+	logic [1:0]   slot_q;
+	always_ff @(posedge clk) begin
+		for (int s = 0; s < 4; s++)
+			if (we[s]) m[waddr][32*s +: 32] <= d[32*s +: 32];
+	end
+	always_ff @(posedge clk) begin
+		row_q  <= m[raddr[IDXW+1:2]];
+		slot_q <= raddr[1:0];
+	end
+	assign q = row_q[32*slot_q +: 32];
+end
 `endif
 """
 
 
 def patch_cache_ram(text):
-    """altsyncram (Quartus) -> an inferred asymmetric RAM (Vivado)."""
+    """altsyncram (Quartus) -> an inferred RAM (Vivado): LUT RAM or block RAM."""
     start = text.index("`ifdef VERILATOR\n")
     end = text.index("`endif\n", start) + len("`endif\n")
     if "altsyncram" not in text[start:end]:
@@ -122,8 +145,54 @@ def patch_system_cpu_params(text):
         "MacPPC7300_system.sv: DSPPC604 instance")
 
 
+def patch_cache_tags(text):
+    """The tag RAM as one flat RAM per way.
+
+    Vivado does not infer a RAM from a two-dimensional array of structs
+    ([WAYS][SETS] of tag_t) and builds it from registers (11,264 of them at
+    128 sets). One packed-vector array per way is the same RAM.
+    """
+    text = replace_once(
+        text,
+        '(* ramstyle = "no_rw_check" *) tag_t tag_mem [WAYS][SETS];\n',
+        "// (Game Bub: the tag RAMs are one flat array per way, in the generate below)\n",
+        "DSPPC604_cache.sv: tag_mem declaration")
+    return replace_once(
+        text,
+        "always_ff @(posedge clk) begin\n"
+        "\tfor (int w = 0; w < WAYS; w++) begin\n"
+        "\t\ttag_ram_q[w] <= tag_mem[w][rd_idx];\n"
+        "\t\tif (tag_we[w]) tag_mem[w][wr_idx] <= tag_wd;\n"
+        "\tend\n"
+        "end\n",
+        "for (genvar tw = 0; tw < WAYS; tw++) begin : tagway\n"
+        "\t(* ramstyle = \"no_rw_check\" *) logic [$bits(tag_t)-1:0] tag_mem [SETS];\n"
+        "\talways_ff @(posedge clk) begin\n"
+        "\t\ttag_ram_q[tw] <= tag_mem[rd_idx];\n"
+        "\t\tif (tag_we[tw]) tag_mem[wr_idx] <= tag_wd;\n"
+        "\tend\n"
+        "end\n",
+        "DSPPC604_cache.sv: tag RAM process")
+
+
+def patch_btb_meta(text):
+    """The BTB's metadata RAMs as packed vectors.
+
+    Vivado builds an array of structs from registers (12,288 each at 256
+    sets); a packed vector of the struct's width is the same RAM, and the
+    assignments to and from btb_meta_t are between packed types.
+    """
+    return replace_once(
+        text,
+        '(* ramstyle = "no_rw_check" *) btb_meta_t btb_meta0 [BTB_SETS], btb_meta1 [BTB_SETS];\n',
+        '(* ramstyle = "no_rw_check" *) logic [$bits(btb_meta_t)-1:0] btb_meta0 [BTB_SETS], btb_meta1 [BTB_SETS];\n',
+        "DSPPC604.sv: btb_meta declaration")
+
+
 PATCHES = {
     "DSPPC604_cache_ram.sv": patch_cache_ram,
+    "DSPPC604_cache.sv": patch_cache_tags,
+    "DSPPC604.sv": patch_btb_meta,
     "MacPPC7300_system.sv": patch_system_cpu_params,
 }
 

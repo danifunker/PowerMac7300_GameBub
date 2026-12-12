@@ -617,7 +617,7 @@ typedef struct packed {
 	logic [4:0] cf_bi;
 	logic [1:0] cf_bh;
 } btb_meta_t;
-(* ramstyle = "no_rw_check" *) btb_meta_t btb_meta0 [BTB_SETS], btb_meta1 [BTB_SETS];
+(* ramstyle = "no_rw_check" *) logic [$bits(btb_meta_t)-1:0] btb_meta0 [BTB_SETS], btb_meta1 [BTB_SETS];
 (* ramstyle = "no_rw_check" *) logic [29:0] btb_target0 [BTB_SETS], btb_target1 [BTB_SETS];
 btb_meta_t btb_meta_ram0, btb_meta_ram1, btb_write_meta;
 logic [29:0] btb_target_ram0, btb_target_ram1;

@@ -300,7 +300,35 @@ def patch_btb_write_late(text):
         "DSPPC603.sv: the BTB's writes")
 
 
+def patch_fpu_sticky(text):
+    """The divider's sticky bit compared beside its last subtraction.
+
+    r_sticky was (d_next_b != 0): the second radix-4 step's remainder, behind
+    its subtraction's carry chain, then a 53-bit OR (34 logic levels, -0.17 ns
+    at 75 MHz). A candidate's low 53 bits are zero exactly when the
+    subtraction's operands agree there, so each candidate's test is an
+    equality of d_r4_b with what it subtracts, made beside the subtraction;
+    the step's own choice picks one. The same value (checked on 5 million
+    operand pairs, 187,000 with a zero remainder).
+    """
+    text = replace_once(
+        text,
+        "wire [56:0] d_quo_next = {d_quo[52:0], d_digit, d_digit_b};\n",
+        "wire [56:0] d_quo_next = {d_quo[52:0], d_digit, d_digit_b};\n"
+        "// Game Bub: d_next_b != 0, each candidate's as an equality beside its subtraction (patch_fpu_sticky)\n"
+        "wire        d_nz_b = ~d_t3_b[55] ? (d_r4_b[52:0] != d_three[52:0]) :\n"
+        "                     ~d_t2_b[55] ? (d_r4_b[52:0] != {mz[51:0], 1'b0}) :\n"
+        "                     ~d_t1_b[55] ? (d_r4_b[52:0] != mz) : (d_r4_b[52:0] != 53'd0);\n",
+        "DSPPC603_fpu.sv: d_quo_next")
+    return replace_once(
+        text,
+        "\t\t\tr_sticky <= (d_next_b != 53'd0);\n",
+        "\t\t\tr_sticky <= d_nz_b;\n",
+        "DSPPC603_fpu.sv: the division's sticky bit")
+
+
 PATCHES = {
+    "DSPPC603_fpu.sv": patch_fpu_sticky,
     "DSPPC603_cache_ram.sv": patch_cache_ram,
     "DSPPC603_cache.sv": patch_cache,
     "DSPPC603.sv": patch_btb_meta,

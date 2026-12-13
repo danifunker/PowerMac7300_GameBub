@@ -38,6 +38,7 @@ static int host_le = 1;
 static const int FILE_FRAMES = 3150;
 static std::vector<uint8_t> bin, cue;
 static std::vector<uint8_t> hd;     // the hard disk's image (file 4; empty: none selected)
+static std::vector<uint8_t> fd;     // the floppy's image (file 2)
 static int n_writes = 0, n_flush = 0;
 static mac_cd_toc toc;
 
@@ -112,6 +113,7 @@ static const std::vector<uint8_t> *file_of(uint32_t id)
 	if (id == 0 || id == 5) return &cue;
 	if (id == 6) return &bin;
 	if (id == 4 && !hd.empty()) return &hd;
+	if (id == 2 && !fd.empty()) return &fd;
 	return nullptr;
 }
 static void host_step()
@@ -478,6 +480,47 @@ int main(int argc, char **argv)
 		if (hd != want) { printf("MISMATCH the image after the writes\n"); errors++; }
 		if (n_flush == 0) { printf("no FileFlush after the writes\n"); errors++; }
 		printf("hard disk checked (%d errors, %d FileWrites, %d flushes)\n", errors, n_writes, n_flush);
+	}
+
+	// ---- the floppy (slot 6's own lines, file 2): an 800K image, one or two blocks a read ----
+	{
+		fd.resize(819200);
+		for (size_t i = 0; i < fd.size(); i++) fd[i] = (uint8_t)(rnd() >> 5);
+		top->mount_req = 1; tick(); top->mount_req = 0;
+		uint64_t t1 = cyc;
+		bool fd_m = false;
+		while (cyc - t1 < 5000000) {
+			tick();
+			if (top->fd_mounted) {
+				fd_m = true;
+				if (top->img_size != 819200 || !top->img_readonly) {
+					printf("MISMATCH fd mount: size %llu, ro %d\n", (unsigned long long)top->img_size, top->img_readonly);
+					errors++;
+				}
+				break;
+			}
+		}
+		if (!fd_m) { printf("no floppy mount\n"); errors++; }
+		for (int i = 0; i < 100000; i++) tick();
+		static uint8_t fb[1024];
+		for (int k = 0; k < 120; k++) {
+			uint32_t lba = (k < 10) ? k : rnd() % 1610;
+			int two = (rnd() & 1);
+			memset(fb, 0xEE, sizeof fb);
+			top->fd_lba = lba; top->fd_blk_cnt = two; top->fd_rd = 1;
+			uint64_t t0 = cyc;
+			while (!top->fd_ack) { tick(); if (cyc - t0 > 20000000) break; }
+			top->fd_rd = 0;
+			if (!top->fd_ack) { printf("no floppy ack for %u\n", lba); errors++; break; }
+			while (top->fd_ack) { if (top->sd_buff_wr) fb[top->sd_buff_addr & 1023] = top->sd_buff_dout; tick(); }
+			for (int i = 0; i < 20; i++) tick();
+			uint8_t exp[1024];
+			for (int i = 0; i < 1024; i++) { size_t a = (size_t)lba * 512 + i; exp[i] = a < fd.size() ? fd[a] : 0; }
+			char what[64]; snprintf(what, sizeof what, "fd read %u x%d", lba, two + 1);
+			check(what, fb, exp, two ? 1024 : 512);
+			if (errors > 30) break;
+		}
+		printf("floppy checked (%d errors)\n", errors);
 	}
 
 	printf("%s: %d error(s), host %s\n", errors ? "FAIL" : "PASS", errors, host_le ? "LE" : "BE");

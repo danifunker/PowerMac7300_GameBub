@@ -157,6 +157,9 @@ localparam logic [3:0] W_RD_WR   = 4'd12;     // READ to WRITE: 13 (the output e
 localparam logic [3:0] W_WR_RD   = 4'd2;      // WRITE to READ: 3
 
 logic [2:0]  command;
+// ready's copy for the controller's own use: it gates every command, and one register's
+// fanout across them missed 100 MHz by its routing (the 75 MHz CPU's build, 2026-12-13)
+(* max_fanout = 16 *) logic rdy;
 logic        chip, chip_n;           // the chip addressed, and its inverse (chip 1's select)
 logic [1:0]  dqm;
 assign SDRAM_nCS  = {chip_n, chip};
@@ -269,9 +272,9 @@ wire can_pre0 = rk_open[0] && !rk_use[0] && rk_pw[0] == 4'd0;
 wire can_pre1 = rk_open[1] && !rk_use[1] && rk_pw[1] == 4'd0;
 // a request is taken into its slot, and its row may be opened in the same
 // clock (h0, h1: the slot's first halfword, or the port's)
-wire take_a = ready && a_pend;
-wire take_b = ready && b_pend && !s_v[1];
-assign take_u = ready && up_pend && !b_pend && !b_busy && !s_v[1];
+wire take_a = rdy && a_pend;
+wire take_b = rdy && b_pend && !s_v[1];
+assign take_u = rdy && up_pend && !b_pend && !b_busy && !s_v[1];
 wire [26:1] a_hw = {a_addr[26:5], a_line ? 3'b000 : a_addr[4:2], 1'b0};
 wire [26:1] b_hw = take_b ? {b_addr[26:5], b_line ? 3'b000 : b_addr[4:2], 1'b0} : up_hw;
 wire [26:1] h0   = s_v[0] ? s_hw[0] : a_hw;
@@ -280,10 +283,10 @@ wire act0     = ((s_v[0] && !s_open[0]) || take_a) && !rk_open[h0[26]] && rk_aw[
 wire act1     = ((s_v[1] && !s_open[1]) || take_b || take_u) && !rk_open[h1[26]] && rk_aw[h1[26]] == 4'd0;
 wire act_s    = act1 && !(act0 && a_pri);                 // the slot opened: B's first
 wire [26:1] ha   = act_s ? h1 : h0;
-assign do_ref0 = ready && !ref_ph && ref_due && rk_open == 2'b00 && rk_aw[0] == 4'd0 && rk_aw[1] == 4'd0;
+assign do_ref0 = rdy && !ref_ph && ref_due && rk_open == 2'b00 && rk_aw[0] == 4'd0 && rk_aw[1] == 4'd0;
 
 always_comb begin
-	if (!ready)                    x = X_NONE;
+	if (!rdy)                    x = X_NONE;
 	else if (ref_ph)               x = X_REF1;
 	else if (do_ref0)              x = X_REF0;
 	else if (do_rd)                x = X_RD;
@@ -348,7 +351,7 @@ always_ff @(posedge clk) begin
 	cap1 <= cap0;
 	cap2 <= cap1;
 	// up a clock before a WRITE (the next owner's), down after the last
-	dq_oe <= ready && (x == X_WR || (nx_v && s_we[nx] && wr_wait <= 4'd1 && x != X_RD));
+	dq_oe <= rdy && (x == X_WR || (nx_v && s_we[nx] && wr_wait <= 4'd1 && x != X_RD));
 
 	if (a_ack && a_req) a_done <= 1'b1;
 	if (!a_req)         a_done <= 1'b0;
@@ -357,7 +360,7 @@ always_ff @(posedge clk) begin
 
 	// the power-up sequence of sdram.sv, each command 8 clocks apart, for
 	// chip 0 and then chip 1
-	if (!ready) begin
+	if (!rdy) begin
 		SDRAM_A  <= 13'h0;
 		SDRAM_BA <= 2'b00;
 		dqm      <= 2'b11;
@@ -375,7 +378,7 @@ always_ff @(posedge clk) begin
 			8'd40: command <= CMD_REFRESH;
 			8'd48: command <= CMD_REFRESH;
 			8'd56: begin command <= CMD_MODE; SDRAM_A <= MODE; end
-			8'd64: ready <= 1'b1;
+			8'd64: begin ready <= 1'b1; rdy <= 1'b1; end
 			default: ;
 		endcase
 	end
@@ -515,6 +518,7 @@ always_ff @(posedge clk) begin
 
 	if (init) begin
 		ready   <= 1'b0;
+		rdy     <= 1'b0;
 		t       <= 8'd0;
 		st_cnt  <= 16'd0;
 		st_go   <= 1'b0;

@@ -13,8 +13,9 @@
 //   gb_host             HostV0: commands, settings, the boot ROM into the
 //                       SDRAM
 //   gb_maccd            the disks' images through the MCU: the hard disk
-//                       (read and written) and the CD (the MiSTer Main's Mac
-//                       CD part: the answers, the audio player)
+//                       (read and written), the floppy (read only) and the CD
+//                       (the MiSTer Main's Mac CD part: the answers, the
+//                       audio player)
 //   gb_sdram            both SDRAM chips on their shared bus (two ranks):
 //                       chip 0 the RAM and the ROM, chip 1 Control's VRAM;
 //                       two ports, one chip's row opened and closed while the
@@ -211,6 +212,9 @@ module ppc7300_gamebub #(
 	wire  [7:0] sd_buff_dout, sd_buff_din;
 	wire        sd_buff_wr, img_readonly;
 	wire [63:0] img_size;
+	wire        fd_rd, fd_ack, fd_mounted;
+	wire [31:0] fd_lba;
+	wire  [5:0] fd_blk_cnt;
 
 	gb_maccd cd (
 		.clk          (clk_mem),
@@ -228,6 +232,11 @@ module ppc7300_gamebub #(
 		.img_mounted  (img_mounted),
 		.img_size     (img_size),
 		.img_readonly (img_readonly),
+		.fd_rd        (fd_rd),
+		.fd_lba       (fd_lba),
+		.fd_blk_cnt   (fd_blk_cnt),
+		.fd_ack       (fd_ack),
+		.fd_mounted   (fd_mounted),
 		.cc_request   (host_commandCore_request),
 		.cc_done      (host_commandCore_done),
 		.cc_error     (host_commandCore_error),
@@ -381,7 +390,7 @@ module ppc7300_gamebub #(
 		.sd_lba, .sd_rd, .sd_wr, .sd_blk_cnt, .sd_ack,
 		.sd_buff_addr, .sd_buff_dout, .sd_buff_din, .sd_buff_wr, .disk_busy(),
 		.cd_left, .cd_right,
-		.fd_mounted(1'b0), .fd_lba(), .fd_rd(), .fd_blk_cnt(), .fd_ack(1'b0),
+		.fd_mounted, .fd_lba, .fd_rd, .fd_blk_cnt, .fd_ack,
 
 		.vram_ack(), .vram_we(), .vram_line(), .vram_addr(), .vram_rdata(),
 		.dma_wr(), .dma_wr_line(), .dma_wr_addr(), .dma_wr_be(), .dma_wr_data(),

@@ -54,6 +54,13 @@
 // FLUSH_IDLE clocks. File offsets are 41 bits (2 TB). The disk is looked at
 // with the CD at each start (mount_req): its size, or no disk.
 //
+// THE FLOPPY DISK (2026-12-13): files.json's file 2, read only, on the
+// 7300's own slot 6 lines (fd_rd, fd_lba, fd_blk_cnt, fd_ack, fd_mounted;
+// the buffer's lines shared): one or two 512-byte blocks a request (two for
+// a DiskCopy image's sector), through the cache. MacPPC7300_fdblk tells the
+// disk's kind from the size given at the mount, looked at with the others at
+// each start.
+//
 // The other slots are never mounted (second disk, Toolbox or changer):
 // a request on one is answered with zeros.
 //
@@ -74,12 +81,19 @@ module gb_maccd #(
 	input  wire [31:0] sd_lba,
 	input  wire  [5:0] sd_rd,
 	input  wire  [5:0] sd_wr,
-	output reg   [5:0] sd_ack,
+	output wire  [5:0] sd_ack,
 	output reg  [13:0] sd_buff_addr,
 	output reg   [7:0] sd_buff_dout,
 	input  wire  [7:0] sd_buff_din,
 	output reg         sd_buff_wr,
 	output reg   [5:0] img_mounted,
+
+	// ---- the floppy's slot 6 (MacPPC7300_fdblk), the buffer's lines shared ----
+	input  wire        fd_rd,
+	input  wire [31:0] fd_lba,
+	input  wire  [5:0] fd_blk_cnt,
+	output wire        fd_ack,
+	output reg         fd_mounted,
 	output reg  [63:0] img_size,
 	output reg         img_readonly,
 
@@ -105,7 +119,7 @@ module gb_maccd #(
 	localparam [15:0] OP_FILE_READ     = 16'h0402;
 	localparam [15:0] OP_FILE_WRITE    = 16'h0403;
 	localparam [15:0] OP_FILE_FLUSH    = 16'h0404;
-	localparam [31:0] FILE_CD = 32'd0, FILE_CUE = 32'd5, FILE_BIN = 32'd6, FILE_HD = 32'd4;
+	localparam [31:0] FILE_CD = 32'd0, FILE_CUE = 32'd5, FILE_BIN = 32'd6, FILE_HD = 32'd4, FILE_FD = 32'd2;
 	localparam [31:0] BUF_HOST    = 32'h2000_0000;
 	localparam [31:0] WBUF_HOST   = BUF_HOST + (32'd4 << BUF_AW);   // the sector buffer
 	localparam [31:0] CACHE_BYTES = 32'd4 << BUF_AW;
@@ -300,6 +314,14 @@ module gb_maccd #(
 	reg         dirty;                // written since the last FileFlush
 	reg  [24:0] idle_cnt;
 	reg  [31:0] wq;                   // a write's word, file byte 0 low
+	// the floppy disk's image
+	reg         fd_ok;
+	reg  [40:0] fd_size;
+	reg  [11:0] wi_last;              // a request's last word: 127, or 255 for two blocks
+	// the acknowledges: hps_io's slots 0-5 and the floppy's (slot 6)
+	reg  [6:0]  ack7;
+	assign sd_ack = ack7[5:0];
+	assign fd_ack = ack7[6];
 
 	// ---------------------------------------------------------------------
 	// The image: the track table (gb_cue) and how to read it
@@ -384,7 +406,7 @@ module gb_maccd #(
 		S_BIN_SZ = 7'd23, S_RAW = 7'd24, S_RAW_GOT = 7'd25, S_RAW_W = 7'd26, S_RAW_W2 = 7'd27,
 		S_RAW_W3 = 7'd28, S_RAW_SET = 7'd29, S_DIV_INIT = 7'd30, S_DIV = 7'd31, S_DIV_FIN = 7'd32,
 		S_HA0 = 7'd33, S_HA = 7'd34, S_MOUNT = 7'd35, S_CUE_GAP = 7'd77, F_AOFF = 7'd78,
-		H_GS_DONE = 7'd79, S_WB = 7'd80, S_FL_DONE = 7'd81,
+		H_GS_DONE = 7'd79, S_WB = 7'd80, S_FL_DONE = 7'd81, F_GS_DONE = 7'd82,
 		// data and zeros
 		D_GO = 7'd36, D_W0 = 7'd37, D_W1 = 7'd38, D_W2 = 7'd39, D_B = 7'd40,
 		// audio frames
@@ -433,7 +455,7 @@ module gb_maccd #(
 	wire [41:0] q_end     = {1'b0, q_off} + {28'd0, q_need};
 	wire [41:0] cache_end = {1'b0, cache_off} + {28'd0, cache_len};
 	wire        cache_hit = cache_valid && cache_file == q_file && q_off >= cache_off && q_end <= cache_end;
-	wire [40:0] q_size    = (q_file == FILE_HD[2:0]) ? hd_size : {9'd0, cd_f0_size};
+	wire [40:0] q_size    = (q_file == FILE_HD[2:0]) ? hd_size : (q_file == FILE_FD[2:0]) ? fd_size : {9'd0, cd_f0_size};
 	wire [40:0] f_left    = q_size - q_off;
 	wire [31:0] fetch_len = ((f_left > {9'd0, CACHE_BYTES}) ? CACHE_BYTES : f_left[31:0]) & ~32'd3;
 
@@ -798,13 +820,17 @@ module gb_maccd #(
 		pick   = 3'd0;
 		for (k = 5; k >= 0; k = k - 1)
 			if (sd_rd[k] || sd_wr[k]) begin pick_v = 1'b1; pick = k[2:0]; end
+		if (!pick_v && fd_rd) begin pick_v = 1'b1; pick = 3'd6; end
 	end
 
 	integer i;
 	always @(posedge clk) begin
 		if (reset) begin
 			st            <= S_IDLE;
-			sd_ack        <= 6'd0;
+			ack7          <= 7'd0;
+			fd_mounted    <= 1'b0;
+			fd_ok         <= 1'b0;
+			fd_size       <= 41'd0;
 			sd_buff_addr  <= 14'd0;
 			sd_buff_wr    <= 1'b0;
 			img_mounted   <= 6'd0;
@@ -848,6 +874,7 @@ module gb_maccd #(
 			flush_gen     <= 32'd0;
 		end else begin
 			img_mounted <= 6'd0;
+			fd_mounted  <= 1'b0;
 			sd_buff_wr  <= 1'b0;
 			cc_load     <= 1'b0;
 			wb_we       <= 1'b0;
@@ -871,8 +898,8 @@ module gb_maccd #(
 					issue(OP_FILE_GET_SIZE, FILE_HD, 0, 0, 0, 0, H_GS_DONE);
 				end else if (pick_v) begin
 					slot     <= pick;
-					is_write <= !sd_rd[pick];
-					lba      <= sd_lba;
+					is_write <= (pick == 3'd6) ? 1'b0 : !sd_rd[pick];
+					lba      <= (pick == 3'd6) ? fd_lba : sd_lba;
 					idle_cnt <= 25'd0;
 					st       <= S_DECODE;
 				end else if (dirty) begin
@@ -892,6 +919,7 @@ module gb_maccd #(
 			S_DECODE: begin
 				dz <= 1'b0;
 				wi <= 12'd0;
+				wi_last <= 12'd127;
 				bj <= 2'd0;
 				bi <= 10'd0;
 				gi <= 10'd0;
@@ -900,8 +928,21 @@ module gb_maccd #(
 					wq           <= 32'd0;
 					w_cmd        <= slot == 3'd4 && lba[31:24] == 8'h7D;
 					w_op         <= lba[23:16];
-					sd_ack[slot] <= 1'b1;
+					ack7[slot] <= 1'b1;
 					st           <= W_A;
+				end else if (slot == 3'd6) begin
+					// the floppy: one block, or two (a DiskCopy image's sector), through the cache
+					wi_last <= (fd_blk_cnt != 6'd0) ? 12'd255 : 12'd127;
+					if (fd_ok && {lba, 9'd0} < fd_size) begin
+						q_file <= FILE_FD[2:0];
+						q_off  <= {lba, 9'd0};
+						q_need <= (fd_blk_cnt != 6'd0) ? 14'd1024 : 14'd512;
+						q_ret  <= D_GO;
+						st     <= S_ENSURE;
+					end else begin
+						dz <= 1'b1;
+						st <= D_GO;
+					end
 				end else if (slot == 3'd0) begin
 					// the hard disk: one block, through the cache
 					if (hd_ok && {lba, 9'd0} < hd_size) begin
@@ -975,7 +1016,7 @@ module gb_maccd #(
 
 			// ---- data (or zeros): 128 words ----
 			D_GO: begin
-				sd_ack[slot] <= 1'b1;
+				ack7[slot] <= 1'b1;
 				st           <= D_W0;
 			end
 			D_W0: begin
@@ -996,12 +1037,12 @@ module gb_maccd #(
 				bj           <= bj + 2'd1;
 				if (bj == 2'd3) begin
 					wi <= wi + 12'd1;
-					st <= (wi == 12'd127) ? S_END : D_W0;
+					st <= (wi == wi_last) ? S_END : D_W0;
 				end
 			end
 
 			S_END: begin
-				sd_ack   <= 6'd0;
+				ack7     <= 7'd0;
 				wait_cnt <= wait_cnt + 4'd1;
 				// a few clocks so the drive sees the ack go before its next request is looked at
 				if (wait_cnt == 4'd7)
@@ -1055,7 +1096,7 @@ module gb_maccd #(
 				st     <= S_ENSURE;
 			end
 			F_GO: begin
-				sd_ack[4] <= 1'b1;
+				ack7[4] <= 1'b1;
 				st        <= F_W0;
 			end
 			F_W0: begin
@@ -1109,7 +1150,7 @@ module gb_maccd #(
 			// A generated answer: its constants, the playhead, the bytes
 			// =============================================================
 			G_PRE0: begin
-				sd_ack[4] <= 1'b1;
+				ack7[4] <= 1'b1;
 				g_n       <= toc_n;
 				tk        <= 7'd0;
 				st        <= G_PRE1;
@@ -1562,6 +1603,17 @@ module gb_maccd #(
 					img_mounted[0] <= 1'b1;
 					img_size       <= {23'd0, cc_r2[8:0], cc_r1[31:9], 9'd0};
 					img_readonly   <= 1'b0;
+				end
+				issue(OP_FILE_GET_SIZE, FILE_FD, 0, 0, 0, 0, F_GS_DONE);
+			end
+			F_GS_DONE: begin
+				fd_ok          <= 1'b0;
+				if (cc_ok && cc_r2 == 32'd0 && cc_r1 != 32'd0 && cc_r1 <= 32'd2_097_152) begin
+					fd_ok        <= 1'b1;
+					fd_size      <= {9'd0, cc_r1};
+					fd_mounted   <= 1'b1;
+					img_size     <= {32'd0, cc_r1};
+					img_readonly <= 1'b1;
 				end
 				issue(OP_FILE_GET_SIZE, FILE_CD, 0, 0, 0, 0, S_GS_DONE);
 			end

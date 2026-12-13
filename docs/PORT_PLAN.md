@@ -10,7 +10,7 @@
 | RAM | 8, 16 or 24 MB (the menu), SDRAM chip 0; the ROM in its top 4 MB |
 | VRAM | 4 MB (Control's standard and optional banks), SDRAM chip 1 |
 | Picture | 640 x 480: the monitor is Apple's 13-inch RGB, kept by the core in two frames of its own (the Minimig port's framework patches, as the Pippin port) |
-| Disks | A hard disk image (`.hda`, `.img`, `.vhd`), read and written on the SD card; a CD image (CHD through `scripts/chd2cue.sh`, CUE/BIN, ISO, Toast) with its audio |
+| Disks | A hard disk image (`.hda`, `.img`, `.vhd`), read and written on the SD card; a floppy image (400K, 800K, 720K, 1.44 MB, raw or DiskCopy 4.2), read only; a CD image (CHD through `scripts/chd2cue.sh`, CUE/BIN, ISO, Toast) with its audio. Each is taken at the Mac's start |
 | Input | The pad is the mouse (D-pad or stick moves the pointer, A clicks). A USB keyboard and mouse on the dock with the Minimig port's firmware forks (section 4) |
 | Framework | v1.1.0 (`ea5a519`) with the Minimig port's five patches in `patches/framework/`, applied by `tools/patch_framework.sh` |
 | Licence | GPL-3.0-or-later: the machine is GPL-2.0-or-later (the 7300 and Pippin cores), the Game Bub layer and the Minimig port's patches GPL-3.0-or-later |
@@ -32,7 +32,7 @@ DSPPC604 becomes a DSPPC603 (its two extra debug ports tied off). Do not edit
 | `ppc7300_gamebub.sv` | the top: the 7300's system wrapper and everything below |
 | `gb_clocks.sv` | 900 MHz VCO: CPU 75, memory 100, SPI 180, the panel 29.03 MHz |
 | `gb_host.sv` | the host protocol, the ROM's upload, the settings, the dock's keyboard and mouse registers |
-| `gb_maccd.sv` | the disks through the MCU: the hard disk (FileRead, FileWrite, FileFlush) and the CD (the MiSTer Main's Mac CD layer in logic) |
+| `gb_maccd.sv` | the disks through the MCU: the hard disk (FileRead, FileWrite, FileFlush), the floppy (FileRead) and the CD (the MiSTer Main's Mac CD layer in logic) |
 | `gb_hid.sv` | the dock's keyboard and mouse as the ADB's PS/2 inputs |
 | `gb_sdram.sv`, `gb_vram_port.sv` | both SDRAM chips, the VRAM's DDR3 port on chip 1 |
 | `gb_fb.sv` | the picture's two frames |
@@ -81,3 +81,10 @@ hard disk in lockstep with dingusppc for 400 million instructions (identical).
 The 68K emulator's code does not fit the 603's 8 KB instruction cache: in
 that run 18 % of the cycles wait for a fetch. With 68 block RAM tiles free, a
 larger instruction cache is the next speed-up to try.
+
+The floppy's build (2026-12-13 evening) missed by one path each: the
+divider's sticky bit (-0.17 ns) and gb_sdram's `ready` (-0.05 ns, routing).
+`patch_fpu_sticky` tests the remainder as an equality beside the last
+subtraction (the same value on 5 million operand pairs), and `ready` has a
+copy with a fanout limit for the controller's own use. Then: CPU +0.078 ns,
+memory +0.252 ns, SPI +0.093 ns; 50,271 LUTs, slices 96.5 %.

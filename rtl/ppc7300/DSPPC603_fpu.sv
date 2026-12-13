@@ -749,6 +749,10 @@ always_comb begin
 end
 
 wire [56:0] d_quo_next = {d_quo[52:0], d_digit, d_digit_b};
+// Game Bub: d_next_b != 0, each candidate's as an equality beside its subtraction (patch_fpu_sticky)
+wire        d_nz_b = ~d_t3_b[55] ? (d_r4_b[52:0] != d_three[52:0]) :
+                     ~d_t2_b[55] ? (d_r4_b[52:0] != {mz[51:0], 1'b0}) :
+                     ~d_t1_b[55] ? (d_r4_b[52:0] != mz) : (d_r4_b[52:0] != 53'd0);
 
 // ---- reciprocal square root estimate ---------------------------------------
 // Seven fraction bits, by the low bit of the exponent and the top four
@@ -1086,7 +1090,7 @@ always_ff @(posedge clk) begin
 			// normalised operands is in (1/2, 2), so it or the next is the top
 			r_q      <= f_sgl ? {d_quo_next[28:0], 133'd0} : {d_quo_next, 105'd0};
 			r_sign   <= s_p_f;
-			r_sticky <= (d_next_b != 53'd0);
+			r_sticky <= d_nz_b;
 			e_win    <= ex - ez - 14'sd161;
 			lz_q     <= {7'd0, ~(f_sgl ? d_quo_next[28] : d_quo_next[56])};
 			rzero_q  <= 1'b0;

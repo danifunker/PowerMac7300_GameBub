@@ -22,6 +22,20 @@
 			"on_demand": true
 		},
 		{
+			"id": 2,
+			"label": "Floppy Disk",
+			"extensions": [
+				"dsk",
+				"image",
+				"img",
+				"dc42"
+			],
+			"user_selected": true,
+			"optional": true,
+			"read_only": true,
+			"on_demand": true
+		},
+		{
 			"id": 0,
 			"label": "CD-ROM",
 			"extensions": [

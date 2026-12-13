@@ -22,7 +22,7 @@
 //   0xF000_0000..0xF000_001C  host->core command opcode, parameters, results
 //   0xF000_1000..0xF000_101C  core->host command opcode, parameters, results
 //
-// FILES (files.json): 0 the CD image, 3 the boot ROM, 4 the hard disk, 5 and
+// FILES (files.json): 0 the CD image, 2 the floppy, 3 the boot ROM, 4 the hard disk, 5 and
 // 6 the CD's .cue and .bin (the selected image's name, files 0's dependents).
 //
 // FILE BYTE ORDER. The MCU packs four file bytes into each 32-bit word, in an

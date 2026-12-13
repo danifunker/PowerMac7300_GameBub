@@ -3,7 +3,7 @@
 //  MacPPC7300 - the machine around the CPU
 //  The CPU, the machine and the clock crossing to memory, as one block
 //
-//    DSPPC604 --(memory port)--> MacPPC7300_machine --(RAM, ROM)--> MacPPC7300_l2 --> DSPPC604_memcdc --> b_*
+//    DSPPC603 --(memory port)--> MacPPC7300_machine --(RAM, ROM)--> MacPPC7300_l2 --> DSPPC603_memcdc --> b_*
 //
 //  Everything left of the crossing runs in the CPU's clock; b_* is the same
 //  port protocol in the memory's clock, addressed by SDRAM offset, for the
@@ -28,8 +28,8 @@ module MacPPC7300_system
 	parameter int unsigned SOUND_IN_DMA = 1,        // 0: DMA channel 9 (sound in) its registers alone
 	parameter int unsigned PERF = 1,                // 0: no performance counters in the CPU (with TRACE, they go into the trace)
 	parameter int unsigned SND_TRACE = 0,           // 1: the codec's output frames into the trace (kind 13; needs TRACE)
-	// Game Bub: the CPU's sizes (DSPPC604's parameters, its defaults)
-	parameter int          IC_IDXW  = 9,           // instruction cache sets, a power of two: 9 is 64 KB, 7 is 16 KB (the 604's)
+	// Game Bub: the CPU's sizes (DSPPC603's parameters, its defaults)
+	parameter int          IC_IDXW  = 7,           // instruction cache sets, a power of two: 7 is the 603's 8 KB (two ways)
 	parameter int          DC_IDXW  = 7,           // data cache sets, likewise
 	parameter int          BTB_BITS = 11,          // branch target buffer entries, a power of two
 	parameter int          ITT_BITS = 12           // indirect target table entries, a power of two (8 to 12)
@@ -188,7 +188,7 @@ module MacPPC7300_system
 	output logic [31:0]  dbg_errors,
 	output logic [31:0]  dbg_first,
 
-	// the CPU's retirement trace (see DSPPC604)
+	// the CPU's retirement trace (see DSPPC603)
 	output logic         trace_valid,
 	output logic         trace_last,
 	output logic [31:0]  trace_pc,
@@ -214,7 +214,7 @@ module MacPPC7300_system
 	output logic [3:0]   trace_dbe,
 	output logic [31:0]  trace_dwdata,
 
-	// the CPU's performance counters (PERF; see DSPPC604)
+	// the CPU's performance counters (PERF; see DSPPC603)
 	output logic [27:0][31:0] perf_cnt
 );
 
@@ -239,7 +239,7 @@ assign cpu_in_reset = cpu_reset;
 
 logic         cpu_dbg_ev;
 logic [223:0] cpu_dbg_rec;
-DSPPC604 #(.PERF(PERF), .IC_IDXW(IC_IDXW), .DC_IDXW(DC_IDXW), .BTB_BITS(BTB_BITS), .ITT_BITS(ITT_BITS)) cpu (
+DSPPC603 #(.PERF(PERF), .IC_IDXW(IC_IDXW), .DC_IDXW(DC_IDXW), .BTB_BITS(BTB_BITS), .ITT_BITS(ITT_BITS)) cpu (
 	.clk, .reset(cpu_reset), .reset_pc,
 	.ext_irq, .tb_tick,
 	.mem_req(c_req), .mem_we(c_we), .mem_line(c_line), .mem_addr(c_addr), .mem_be(c_be),
@@ -248,7 +248,10 @@ DSPPC604 #(.PERF(PERF), .IC_IDXW(IC_IDXW), .DC_IDXW(DC_IDXW), .BTB_BITS(BTB_BITS
 	.trace_valid, .trace_last, .trace_pc, .trace_insn, .trace_fold, .trace_fold_insn, .trace_reg2_we, .trace_reg2_idx, .trace_reg2_val, .trace_reg_we, .trace_reg_idx, .trace_reg_val,
 	.trace_cr, .trace_xer, .trace_lr, .trace_ctr, .trace_fpscr, .trace_msr,
 	.trace_dreq, .trace_dwe, .trace_dkind, .trace_daddr, .trace_dbe, .trace_dwdata,
-	.perf_cnt, .dbg_ev(cpu_dbg_ev), .dbg_rec(cpu_dbg_rec)
+	.perf_cnt, .dbg_dense(1'b0), .dbg_ev(cpu_dbg_ev), .dbg_rec(cpu_dbg_rec),
+	/* verilator lint_off PINCONNECTEMPTY */
+	.dbg_capflags()                         // (Game Bub: the 603's instruction capture is off)
+	/* verilator lint_on PINCONNECTEMPTY */
 );
 
 // the VRAM's path and the video registers, between the machine and the picture side
@@ -317,7 +320,7 @@ MacPPC7300_vramwc #(.N(2)) vramwc (
 	.dbg(vw_dbg)
 );
 
-DSPPC604_memcdc #(.BEW(32)) vcdc (
+DSPPC603_memcdc #(.BEW(32)) vcdc (
 	.clk_a(clk), .reset_a(reset),
 	.a_req(vw_req), .a_we(vw_we), .a_line(vw_line), .a_addr({10'h0, vw_addr}), .a_be(vw_be), .a_wdata(vw_wdata),
 	.a_ack(vw_ack), .a_rdata(vw_rdata),
@@ -510,7 +513,7 @@ assign {m_ack, m_rdata} = {l_ack, l_rdata};
 end
 endgenerate
 
-DSPPC604_memcdc cdc (
+DSPPC603_memcdc cdc (
 	.clk_a(clk), .reset_a(reset),
 	.a_req(l_req), .a_we(l_we), .a_line(l_line), .a_addr(l_addr), .a_be(l_be), .a_wdata(l_wdata),
 	.a_ack(l_ack), .a_rdata(l_rdata),

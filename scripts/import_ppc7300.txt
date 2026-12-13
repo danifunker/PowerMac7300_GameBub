@@ -1,27 +1,27 @@
 rtl/ppc7300/ is imported by scripts/import_ppc7300.py - do not edit it by hand.
-Change the MiSTer source (or the patches in the script) and re-import.
+Change the MiSTer sources (or the patches in the script) and re-import.
 
-source: ..\MacPPC7300_MiSTer
-commit: c5a540f49d7a131ac676435321452ef51bbd4d68
+machine: ..\MacPPC7300_MiSTer c5a540f49d7a131ac676435321452ef51bbd4d68
+cpu:     ..\BandaiPippin_MiSTer edcb91a3016db667684acd3971a8130e2a9bc4f9
 
 order:
-  DSPPC604_pkg.sv
-  DSPPC604_decode.sv
-  DSPPC604_alu.sv
-  DSPPC604_mul.sv
-  DSPPC604_div.sv
-  DSPPC604_int_unit.sv
-  DSPPC604_lzc.sv
-  DSPPC604_fpu.sv
-  DSPPC604_mem_unit.sv
-  DSPPC604_mmu.sv
-  DSPPC604_cache_ram.sv
-  DSPPC604_cache.sv
-  DSPPC604_memcdc.sv
-  DSPPC604_fpscr.sv
-  DSPPC604_seq.sv
-  DSPPC604_perf.sv
-  DSPPC604.sv
+  DSPPC603_pkg.sv
+  DSPPC603_decode.sv
+  DSPPC603_alu.sv
+  DSPPC603_mul.sv
+  DSPPC603_div.sv
+  DSPPC603_int_unit.sv
+  DSPPC603_lzc.sv
+  DSPPC603_fpu.sv
+  DSPPC603_mem_unit.sv
+  DSPPC603_mmu.sv
+  DSPPC603_cache_ram.sv
+  DSPPC603_cache.sv
+  DSPPC603_memcdc.sv
+  DSPPC603_fpscr.sv
+  DSPPC603_seq.sv
+  DSPPC603_perf.sv
+  DSPPC603.sv
   MacPPC7300_pkg.sv
   MacPPC7300_pcicfg.sv
   MacPPC7300_vramwc.sv

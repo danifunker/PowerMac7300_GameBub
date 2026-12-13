@@ -1,25 +1,31 @@
 #!/usr/bin/env python3
 """
-Import the Power Macintosh 7300 machine RTL from the MiSTer core into rtl/ppc7300/.
+Import the Power Macintosh 7300 machine and the PowerPC 603 into rtl/ppc7300/.
 
-The MiSTer repository (../MacPPC7300_MiSTer by default) stays the source of
-truth for the machine itself. This script copies the files the Game Bub build
-needs and applies the small number of platform patches listed in PATCHES
-below. Every patch is an exact text match: if upstream changes the text a
-patch targets, the import stops with an error instead of silently producing a
-different design. Re-run it after pulling MiSTer changes, review the diff,
-and commit.
+The Game Bub's 7300 is the 7300's machine around a 603 at 75 MHz (a 603 is
+what the Game Bub's FPGA can run at a real machine's clock; the real 7300's
+604e at 166-200 MHz is out of reach). Two MiSTer repositories stay the
+sources of truth:
 
-    python3 scripts/import_ppc7300.py [--src ../MacPPC7300_MiSTer]
+  ../MacPPC7300_MiSTer     the machine (rtl/machine, MacPPC7300_*)
+  ../BandaiPippin_MiSTer   the CPU (rtl/DSPPC603), the Pippin's 603
+
+This script copies the files the Game Bub build needs and applies the small
+number of platform patches listed in PATCHES below. Every patch is an exact
+text match: if upstream changes the text a patch targets, the import stops
+with an error instead of silently producing a different design. Re-run it
+after pulling MiSTer changes, review the diff, and commit.
+
+    python3 scripts/import_ppc7300.py [--src ../MacPPC7300_MiSTer] [--cpu-src ../BandaiPippin_MiSTer]
 
 What goes where:
-  rtl/ppc7300/      the CPU (DSPPC604) and the machine, built by Vivado
+  rtl/ppc7300/      the CPU (DSPPC603) and the machine, built by Vivado
                     (every .v/.sv/.vhdl under rtl/ is picked up by the
                     framework build; any other file type there makes the
                     build crash). The file lists come from the MiSTer
                     .qip files, in their order (the packages first).
   scripts/import_ppc7300.txt
-                    the MiSTer commit the RTL was imported from
+                    the MiSTer commits the RTL was imported from
 
 Not imported: MacPPC7300.sv and sys/ (the MiSTer top and framework) and
 MacPPC7300_sdram.sv (the Game Bub has its own SDRAM controller).
@@ -35,7 +41,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-QIPS = ["rtl/DSPPC604/DSPPC604.qip", "rtl/machine/MacPPC7300_machine.qip"]
+CPU_QIP  = "rtl/DSPPC603/DSPPC603.qip"
+MACH_QIP = "rtl/machine/MacPPC7300_machine.qip"
 
 
 class PatchError(Exception):
@@ -114,35 +121,48 @@ def patch_cache_ram(text):
     start = text.index("`ifdef VERILATOR\n")
     end = text.index("`endif\n", start) + len("`endif\n")
     if "altsyncram" not in text[start:end]:
-        raise PatchError("DSPPC604_cache_ram.sv: altsyncram block not found")
+        raise PatchError("DSPPC603_cache_ram.sv: altsyncram block not found")
     return text[:start] + CACHE_RAM_XILINX + text[end:]
 
 
-def patch_system_cpu_params(text):
-    """Pass the CPU's cache and branch-predictor sizes through the system.
+def patch_system(text):
+    """The 603 in the 604's place, and its sizes passed through the system.
 
-    The MiSTer build uses DSPPC604's defaults (a 64 KB instruction cache, a
-    2048-entry BTB, a 4096-entry indirect target table). The Game Bub has
-    far less block RAM left after the framework's framebuffers, so its top
-    chooses smaller ones. The defaults here are DSPPC604's own, so a build
-    that sets nothing gets the MiSTer machine.
+    The 7300's system wrapper holds a DSPPC604; the 603 (DSPPC603, the
+    Pippin core's) has the same ports plus two debug ones, tied off here:
+    dbg_dense (its dense sampling window) and dbg_capflags (its instruction
+    capture, off). Every DSPPC604_ name becomes DSPPC603_ (the clock
+    crossings, DSPPC603_memcdc, are the same module).
+
+    The CPU's cache and branch-predictor sizes are passed through, as the
+    Pippin port does: the Game Bub has far less block RAM than the MiSTer.
+    The defaults are DSPPC603's own.
     """
     text = replace_once(
         text,
         "\tparameter int unsigned SND_TRACE = 0            // 1: the codec's output frames into the trace (kind 13; needs TRACE)\n)",
         "\tparameter int unsigned SND_TRACE = 0,           // 1: the codec's output frames into the trace (kind 13; needs TRACE)\n"
-        "\t// Game Bub: the CPU's sizes (DSPPC604's parameters, its defaults)\n"
-        "\tparameter int          IC_IDXW  = 9,           // instruction cache sets, a power of two: 9 is 64 KB, 7 is 16 KB (the 604's)\n"
+        "\t// Game Bub: the CPU's sizes (DSPPC603's parameters, its defaults)\n"
+        "\tparameter int          IC_IDXW  = 7,           // instruction cache sets, a power of two: 7 is the 603's 8 KB (two ways)\n"
         "\tparameter int          DC_IDXW  = 7,           // data cache sets, likewise\n"
         "\tparameter int          BTB_BITS = 11,          // branch target buffer entries, a power of two\n"
         "\tparameter int          ITT_BITS = 12           // indirect target table entries, a power of two (8 to 12)\n"
         ")",
         "MacPPC7300_system.sv: parameter list")
-    return replace_once(
+    text = replace_once(
         text,
         "DSPPC604 #(.PERF(PERF)) cpu (",
-        "DSPPC604 #(.PERF(PERF), .IC_IDXW(IC_IDXW), .DC_IDXW(DC_IDXW), .BTB_BITS(BTB_BITS), .ITT_BITS(ITT_BITS)) cpu (",
+        "DSPPC603 #(.PERF(PERF), .IC_IDXW(IC_IDXW), .DC_IDXW(DC_IDXW), .BTB_BITS(BTB_BITS), .ITT_BITS(ITT_BITS)) cpu (",
         "MacPPC7300_system.sv: DSPPC604 instance")
+    text = replace_once(
+        text,
+        ".perf_cnt, .dbg_ev(cpu_dbg_ev), .dbg_rec(cpu_dbg_rec)\n",
+        ".perf_cnt, .dbg_dense(1'b0), .dbg_ev(cpu_dbg_ev), .dbg_rec(cpu_dbg_rec),\n"
+        "\t/* verilator lint_off PINCONNECTEMPTY */\n"
+        "\t.dbg_capflags()                         // (Game Bub: the 603's instruction capture is off)\n"
+        "\t/* verilator lint_on PINCONNECTEMPTY */\n",
+        "MacPPC7300_system.sv: the CPU's debug ports")
+    return text.replace("DSPPC604", "DSPPC603")
 
 
 def patch_cache_tags(text):
@@ -151,12 +171,18 @@ def patch_cache_tags(text):
     Vivado does not infer a RAM from a two-dimensional array of structs
     ([WAYS][SETS] of tag_t) and builds it from registers (11,264 of them at
     128 sets). One packed-vector array per way is the same RAM.
+
+    The 75 MHz build (2026-12-13): in LUT RAM, read into the register
+    tag_ram_q as the data RAMs are, not in block RAM. A block RAM's 2.45 ns
+    from clock to data stood in front of every tag compare: the hit, the
+    load's data into WB, the memory unit's and the MMU's next state (-0.36
+    to -0.75 ns at 75 MHz). Its contents and its read timing are the same.
     """
     text = replace_once(
         text,
         '(* ramstyle = "no_rw_check" *) tag_t tag_mem [WAYS][SETS];\n',
         "// (Game Bub: the tag RAMs are one flat array per way, in the generate below)\n",
-        "DSPPC604_cache.sv: tag_mem declaration")
+        "DSPPC603_cache.sv: tag_mem declaration")
     return replace_once(
         text,
         "always_ff @(posedge clk) begin\n"
@@ -166,13 +192,34 @@ def patch_cache_tags(text):
         "\tend\n"
         "end\n",
         "for (genvar tw = 0; tw < WAYS; tw++) begin : tagway\n"
-        "\t(* ramstyle = \"no_rw_check\" *) logic [$bits(tag_t)-1:0] tag_mem [SETS];\n"
+        "\t(* ramstyle = \"no_rw_check\", ram_style = \"distributed\" *) logic [$bits(tag_t)-1:0] tag_mem [SETS];\n"
         "\talways_ff @(posedge clk) begin\n"
         "\t\ttag_ram_q[tw] <= tag_mem[rd_idx];\n"
         "\t\tif (tag_we[tw]) tag_mem[wr_idx] <= tag_wd;\n"
         "\tend\n"
         "end\n",
-        "DSPPC604_cache.sv: tag RAM process")
+        "DSPPC603_cache.sv: tag RAM process")
+
+
+def patch_cache_icbi(text):
+    """icbi's invalidate raised from S_ICBI only, a clock after S_LOOK.
+
+    In S_LOOK the request came from the end of a priority chain behind the
+    tag compare (the hit), and went on to the instruction cache's snoop
+    request, which picks the read address of every one of its LUT RAMs (a
+    fanout of 1,060): -0.75 ns at 75 MHz, the worst path of the build. The
+    cache goes to S_ICBI next anyway and raises it there; an icbi takes a
+    clock longer.
+    """
+    return replace_once(
+        text,
+        "\t\telse if (k_icbi) inv_req = 1'b1;                 // -> S_ICBI\n",
+        "\t\telse if (k_icbi) ;                                // -> S_ICBI (Game Bub: the request from there, a clock later)\n",
+        "DSPPC603_cache.sv: icbi in S_LOOK")
+
+
+def patch_cache(text):
+    return patch_cache_icbi(patch_cache_tags(text))
 
 
 def patch_btb_meta(text):
@@ -182,51 +229,123 @@ def patch_btb_meta(text):
     sets); a packed vector of the struct's width is the same RAM, and the
     assignments to and from btb_meta_t are between packed types.
     """
-    return replace_once(
+    text = replace_once(
         text,
         '(* ramstyle = "no_rw_check" *) btb_meta_t btb_meta0 [BTB_SETS], btb_meta1 [BTB_SETS];\n',
         '(* ramstyle = "no_rw_check" *) logic [$bits(btb_meta_t)-1:0] btb_meta0 [BTB_SETS], btb_meta1 [BTB_SETS];\n',
-        "DSPPC604.sv: btb_meta declaration")
+        "DSPPC603.sv: btb_meta declaration")
+    return patch_btb_write_late(text)
+
+
+def patch_btb_write_late(text):
+    """The BTB's writes a clock after EX decides them.
+
+    The write's enable and its entry's valid bit come from EX's commit (ex_final,
+    behind the instruction leaving EX, a fanout of 122) and went into the BTB's
+    LUT RAMs in the same clock: -0.23 ns at 75 MHz. Registered, they are
+    written a clock later; the forwarding of a write to the row being read
+    compares the registered index. A fetch in that clock may still see the
+    old entry, which EX checks as it checks any prediction (and a folded
+    branch's entry carries the fold epoch, so an icbi still retires it).
+    """
+    text = replace_once(
+        text,
+        "// Whether the row read at this edge is the row written: the candidates\n",
+        "// Game Bub: the write a clock after EX decides it (import_ppc7300.py, patch_btb_write_late)\n"
+        "logic                    btb_wr_meta_d, btb_wway_d, btb_wtgt_d;\n"
+        "logic [BTB_SET_BITS-1:0] btb_widx_d;\n"
+        "btb_meta_t               btb_new_meta_d;\n"
+        "logic [29:0]             btb_wtgt_data_d;\n"
+        "always_ff @(posedge clk) begin\n"
+        "\tbtb_wr_meta_d   <= btb_wr_meta & ~reset;\n"
+        "\tbtb_wtgt_d      <= btb_we & btb_wtgt & ~reset;\n"
+        "\tbtb_wway_d      <= btb_wway;\n"
+        "\tbtb_widx_d      <= btb_widx;\n"
+        "\tbtb_new_meta_d  <= btb_new_meta;\n"
+        "\tbtb_wtgt_data_d <= btb_wtgt_data;\n"
+        "end\n\n"
+        "// Whether the row read at this edge is the row written: the candidates\n",
+        "DSPPC603.sv: before the BTB's write compare")
+    for w in ("btb_write_current = (btb_widx == btb_idx)", "btb_write_next = (btb_widx == btb_next_idx)",
+              "btb_write_tgt = (btb_widx == btb_tgt_idx)", "btb_write_seq = (btb_widx == btb_seq_idx)"):
+        text = replace_once(text, w, w.replace("(btb_widx ==", "(btb_widx_d =="), "DSPPC603.sv: " + w)
+    return replace_once(
+        text,
+        "\tbtb_forward0 <= btb_wr_meta & ~btb_wway & btb_write_read & ~reset;\n"
+        "\tbtb_forward1 <= btb_wr_meta & btb_wway & btb_write_read & ~reset;\n"
+        "\tbtb_write_meta <= btb_new_meta;\n"
+        "\tif (btb_sweep) begin\n"
+        "\t\tbtb_meta0[btb_sweep_idx] <= '0;\n"
+        "\t\tbtb_meta1[btb_sweep_idx] <= '0;\n"
+        "\tend\n"
+        "\telse begin\n"
+        "\t\tif (btb_wr_meta & ~btb_wway) btb_meta0[btb_widx] <= btb_new_meta;\n"
+        "\t\tif (btb_wr_meta & btb_wway) btb_meta1[btb_widx] <= btb_new_meta;\n"
+        "\tend\n"
+        "\tif (btb_we & btb_wtgt & ~btb_wway) btb_target0[btb_widx] <= btb_wtgt_data;\n"
+        "\tif (btb_we & btb_wtgt & btb_wway) btb_target1[btb_widx] <= btb_wtgt_data;\n",
+        "\tbtb_forward0 <= btb_wr_meta_d & ~btb_wway_d & btb_write_read & ~reset;\n"
+        "\tbtb_forward1 <= btb_wr_meta_d & btb_wway_d & btb_write_read & ~reset;\n"
+        "\tbtb_write_meta <= btb_new_meta_d;\n"
+        "\tif (btb_sweep) begin\n"
+        "\t\tbtb_meta0[btb_sweep_idx] <= '0;\n"
+        "\t\tbtb_meta1[btb_sweep_idx] <= '0;\n"
+        "\tend\n"
+        "\telse begin\n"
+        "\t\tif (btb_wr_meta_d & ~btb_wway_d) btb_meta0[btb_widx_d] <= btb_new_meta_d;\n"
+        "\t\tif (btb_wr_meta_d & btb_wway_d) btb_meta1[btb_widx_d] <= btb_new_meta_d;\n"
+        "\tend\n"
+        "\tif (btb_wtgt_d & ~btb_wway_d) btb_target0[btb_widx_d] <= btb_wtgt_data_d;\n"
+        "\tif (btb_wtgt_d & btb_wway_d) btb_target1[btb_widx_d] <= btb_wtgt_data_d;\n",
+        "DSPPC603.sv: the BTB's writes")
 
 
 PATCHES = {
-    "DSPPC604_cache_ram.sv": patch_cache_ram,
-    "DSPPC604_cache.sv": patch_cache_tags,
-    "DSPPC604.sv": patch_btb_meta,
-    "MacPPC7300_system.sv": patch_system_cpu_params,
+    "DSPPC603_cache_ram.sv": patch_cache_ram,
+    "DSPPC603_cache.sv": patch_cache,
+    "DSPPC603.sv": patch_btb_meta,
+    "MacPPC7300_system.sv": patch_system,
 }
+
+
+def git_rev(src):
+    try:
+        commit = subprocess.check_output(
+            ["git", "-C", str(src), "rev-parse", "HEAD"], text=True).strip()
+        dirty = subprocess.check_output(
+            ["git", "-C", str(src), "status", "--porcelain", "--", "rtl"], text=True).strip()
+    except (OSError, subprocess.CalledProcessError):
+        commit, dirty = "unknown", ""
+    return commit + (" (rtl/ had uncommitted changes)" if dirty else "")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--src", type=Path, default=ROOT.parent / "MacPPC7300_MiSTer")
+    parser.add_argument("--cpu-src", type=Path, default=ROOT.parent / "BandaiPippin_MiSTer")
     args = parser.parse_args()
 
-    if not (args.src / "rtl").is_dir():
-        sys.exit(f"MiSTer source not found at {args.src}")
-
-    try:
-        commit = subprocess.check_output(
-            ["git", "-C", str(args.src), "rev-parse", "HEAD"], text=True).strip()
-        dirty = subprocess.check_output(
-            ["git", "-C", str(args.src), "status", "--porcelain", "--", "rtl"], text=True).strip()
-    except (OSError, subprocess.CalledProcessError):
-        commit, dirty = "unknown", ""
+    for s in (args.src, args.cpu_src):
+        if not (s / "rtl").is_dir():
+            sys.exit(f"MiSTer source not found at {s}")
 
     dst = ROOT / "rtl" / "ppc7300"
-    if dst.exists():
-        shutil.rmtree(dst)
-    dst.mkdir(parents=True)
+    # the folder's files replaced (not the folder: a shell may be in it)
+    dst.mkdir(parents=True, exist_ok=True)
+    for old in dst.iterdir():
+        if old.is_file():
+            old.unlink()
 
     names = []
     try:
-        for qip in QIPS:
-            for rel in qip_files(args.src, qip):
-                text = (args.src / rel).read_bytes().decode("latin-1").replace("\r\n", "\n")
-                if rel.name in PATCHES:
-                    text = PATCHES[rel.name](text)
-                (dst / rel.name).write_bytes(text.encode("latin-1"))
-                names.append(rel.name)
+        files = [(args.cpu_src, rel) for rel in qip_files(args.cpu_src, CPU_QIP)] + \
+                [(args.src, rel) for rel in qip_files(args.src, MACH_QIP)]
+        for src, rel in files:
+            text = (src / rel).read_bytes().decode("latin-1").replace("\r\n", "\n")
+            if rel.name in PATCHES:
+                text = PATCHES[rel.name](text)
+            (dst / rel.name).write_bytes(text.encode("latin-1"))
+            names.append(rel.name)
     except (PatchError, ValueError) as e:
         sys.exit(f"Patch failed (upstream changed?): {e}")
 
@@ -238,12 +357,12 @@ def main():
     # rtl/, whose non-RTL files crash the framework build.
     (ROOT / "scripts" / "import_ppc7300.txt").write_bytes((
         "rtl/ppc7300/ is imported by scripts/import_ppc7300.py - do not edit it by hand.\n"
-        "Change the MiSTer source (or the patches in the script) and re-import.\n\n"
-        f"source: {os.path.relpath(args.src.resolve(), ROOT)}\n"
-        f"commit: {commit}{' (rtl/ had uncommitted changes)' if dirty else ''}\n\n"
+        "Change the MiSTer sources (or the patches in the script) and re-import.\n\n"
+        f"machine: {os.path.relpath(args.src.resolve(), ROOT)} {git_rev(args.src)}\n"
+        f"cpu:     {os.path.relpath(args.cpu_src.resolve(), ROOT)} {git_rev(args.cpu_src)}\n\n"
         "order:\n" + "".join(f"  {n}\n" for n in names)
     ).encode())
-    print(f"Imported {len(names)} files from {commit[:12]} into {dst}")
+    print(f"Imported {len(names)} files into {dst}")
 
 
 if __name__ == "__main__":

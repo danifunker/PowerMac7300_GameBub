@@ -1,0 +1,83 @@
+# Power Macintosh 7300 for the Game Bub: the port
+
+## 1. What it is
+
+| | |
+|---|---|
+| Machine | The Power Macintosh 7300's board (TNT: Hammerhead memory, Bandit PCI, Grand Central I/O, Control video, Cuda), from the MiSTer core (`../MacPPC7300_MiSTer`) |
+| CPU | A PowerPC 603 at 75 MHz (DSPPC603, the Bandai Pippin core's: `../BandaiPippin_MiSTer`), in the 604e's place. No 7300 had a 603: the real ones ran a 604e at 166-200 MHz, which this FPGA cannot. The 7300 ROM runs a 603 (it boots dingusppc's 7300 with a 603's PVR to the Mac OS 7.6.1 Finder) |
+| CPU sizes | The 603's 8 KB two-way caches; BTB and indirect target table of 512 entries; no L2 |
+| RAM | 8, 16 or 24 MB (the menu), SDRAM chip 0; the ROM in its top 4 MB |
+| VRAM | 4 MB (Control's standard and optional banks), SDRAM chip 1 |
+| Picture | 640 x 480: the monitor is Apple's 13-inch RGB, kept by the core in two frames of its own (the Minimig port's framework patches, as the Pippin port) |
+| Disks | A hard disk image (`.hda`, `.img`, `.vhd`), read and written on the SD card; a CD image (CHD through `scripts/chd2cue.sh`, CUE/BIN, ISO, Toast) with its audio |
+| Input | The pad is the mouse (D-pad or stick moves the pointer, A clicks). A USB keyboard and mouse on the dock with the Minimig port's firmware forks (section 4) |
+| Framework | v1.1.0 (`ea5a519`) with the Minimig port's five patches in `patches/framework/`, applied by `tools/patch_framework.sh` |
+| Licence | GPL-3.0-or-later: the machine is GPL-2.0-or-later (the 7300 and Pippin cores), the Game Bub layer and the Minimig port's patches GPL-3.0-or-later |
+| Repository | Local only until further along: no push |
+
+## 2. Where things come from
+
+`scripts/import_ppc7300.py` imports `rtl/ppc7300/`: the machine from the 7300
+core and the CPU from the Pippin core, with Vivado's patches (cache RAMs,
+tag RAMs, the BTB's metadata) and one for the 603: the system wrapper's
+DSPPC604 becomes a DSPPC603 (its two extra debug ports tied off). Do not edit
+`rtl/ppc7300/` by hand.
+
+`rtl/gamebub/` is the Game Bub layer, from the Pippin port
+(`../BandaiPippin_GameBub`):
+
+| File | |
+|---|---|
+| `ppc7300_gamebub.sv` | the top: the 7300's system wrapper and everything below |
+| `gb_clocks.sv` | 900 MHz VCO: CPU 75, memory 100, SPI 180, the panel 29.03 MHz |
+| `gb_host.sv` | the host protocol, the ROM's upload, the settings, the dock's keyboard and mouse registers |
+| `gb_maccd.sv` | the disks through the MCU: the hard disk (FileRead, FileWrite, FileFlush) and the CD (the MiSTer Main's Mac CD layer in logic) |
+| `gb_hid.sv` | the dock's keyboard and mouse as the ADB's PS/2 inputs |
+| `gb_sdram.sv`, `gb_vram_port.sv` | both SDRAM chips, the VRAM's DDR3 port on chip 1 |
+| `gb_fb.sv` | the picture's two frames |
+| `gb_pad.sv` | the buttons |
+
+## 3. Checks
+
+- `scripts/lint.sh`: Verilator lint of the whole core.
+- `sim/machine/run.sh`: the whole machine under Verilator, in lockstep with
+  dingusppc's CPU after every instruction (the Pippin core's bench with the
+  7300's memory map). `--rom`, `--ram`, `--max-instr`, `--disk0`, `--cd`,
+  `--frame-at N --frame-out FILE`.
+- `sim/machine/machref/`: dingusppc's whole 7300, for device-by-device
+  comparison (`--machine pm7300 --cpu 750 --pvr 00030100`).
+- `sim/maccd`, `sim/vram`, `sim/vidload`, `sim/pad`: the Pippin port's
+  benches of the Game Bub layer.
+
+## 4. The dock's keyboard and mouse
+
+The stock Game Bub firmware gives a core gamepads only. The Minimig port's
+forks of the handheld and dock firmware (`apolkosnik/gamebub`,
+`apolkosnik/dock-firmware`) write a dock keyboard's keys (USB HID usages) and
+a mouse's motion and buttons into the core's host registers 0x1030-0x103C;
+this core takes the same registers (`gb_hid.sv`). The fork sends them only to
+the cores whose IDs it knows (`apolkosnik.Minimig` and its variants), so this
+core (`danifunker.PowerMac7300`) needs the fork told of its ID.
+
+## 5. Timing at 75 MHz (2026-12-13)
+
+The first full build missed 75 MHz by 0.83 ns (the CPU clock's worst path
+-0.75 ns, 203 endpoints; one SDRAM chip select -0.10 ns). Four changes, all
+but the last in `scripts/import_ppc7300.py`'s patches:
+
+| Path | Fix |
+|---|---|
+| the data cache's tag compare, through its icbi request, to the instruction cache's read address (a fanout of 1,060 LUT RAM address pins) | `patch_cache_icbi`: the request from `S_ICBI` only, a clock later |
+| a block RAM's 2.45 ns from clock to data in front of every tag compare (the load's data into WB, the memory unit's and MMU's next state) | `patch_cache_tags`: the tag RAMs in LUT RAM, read into their register as the data RAMs are |
+| EX's commit to the BTB's LUT RAM writes | `patch_btb_write_late`: the writes registered, a clock later |
+| chip 1's select through an inverter, outside the I/O block | `gb_sdram`: a register for each chip's select |
+
+The second build: all constraints met. CPU clock +0.174 ns, memory clock
++0.146 ns, SDRAM outputs +2.371 ns; 49,776 LUTs (78.5 %), slices 96.4 %,
+67 block RAM tiles of 135. The patched CPU runs Mac OS 7.6.1's boot from the
+hard disk in lockstep with dingusppc for 400 million instructions (identical).
+
+The 68K emulator's code does not fit the 603's 8 KB instruction cache: in
+that run 18 % of the cycles wait for a fetch. With 68 block RAM tiles free, a
+larger instruction cache is the next speed-up to try.

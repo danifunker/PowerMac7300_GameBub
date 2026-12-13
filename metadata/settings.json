@@ -1,0 +1,32 @@
+{
+	"settings": [
+		{
+			"id": 0,
+			"label": "Memory (on restart)",
+			"address": "0x00000200",
+			"type": "list",
+			"default": "0x2",
+			"items": [
+				{
+					"label": "8 MB",
+					"value": "0x0"
+				},
+				{
+					"label": "16 MB",
+					"value": "0x1"
+				},
+				{
+					"label": "24 MB",
+					"value": "0x2"
+				}
+			]
+		},
+		{
+			"id": 2,
+			"label": "Restart Mac",
+			"address": "0x00000100",
+			"type": "action",
+			"value": "0x1"
+		}
+	]
+}

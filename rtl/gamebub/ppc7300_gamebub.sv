@@ -1,0 +1,530 @@
+// ============================================================================
+// ppc7300_gamebub.sv: the Power Macintosh 7300 for Game Bub, the
+// framework-facing top.
+//
+// chisel/src/PowerMac7300.scala declares the framework interfaces; the
+// framework binds them to this module (port names come from that bundle: the
+// build prints the template if they ever change). This file wires the Game
+// Bub layer (from the Bandai Pippin port) around the machine (rtl/ppc7300/:
+// the 7300 core's machine and the Pippin core's PowerPC 603, imported):
+//
+//   gb_clocks           one MMCM: clk_cpu 75, clk_mem 100 (the system
+//                       clock), SPI 180, the panel's clock
+//   gb_host             HostV0: commands, settings, the boot ROM into the
+//                       SDRAM
+//   gb_maccd            the disks' images through the MCU: the hard disk
+//                       (read and written) and the CD (the MiSTer Main's Mac
+//                       CD part: the answers, the audio player)
+//   gb_sdram            both SDRAM chips on their shared bus (two ranks):
+//                       chip 0 the RAM and the ROM, chip 1 Control's VRAM;
+//                       two ports, one chip's row opened and closed while the
+//                       other moves data
+//   gb_vram_port        Control's DDR3 port (the VRAM) onto the controller's
+//                       port: posted writes, the scan-out read in runs
+//   gb_fb               the picture's two 640 x 480 frames, in the SRAM and
+//                       block RAM, shown through the framework's external
+//                       picture
+//   MacPPC7300_system   the 7300 (TNT: Hammerhead, Bandit, Grand Central,
+//                       Control, Cuda) around a 603 at 75 MHz
+//
+// The monitor is the 13-inch RGB (640 x 480), the picture's size. The pad
+// is the mouse (the 7300's ADB "stick moves pointer"); a USB keyboard and
+// mouse on the dock are the ADB keyboard and mouse (gb_hid; they need the
+// Minimig port's firmware forks, which send them).
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ============================================================================
+`default_nettype none
+
+module ppc7300_gamebub #(
+	parameter int DISPLAY_DIVIDER = 31,
+	parameter int BUILD_UNIX_TIME = 0
+)(
+	input  wire         clock,
+	input  wire         reset,
+	input  wire         clocks_clockIn50M,
+	output logic        clocks_clockOutSystem,
+	output logic        clocks_clockOutDisplay,
+	output logic        clocks_clockOutSpi,
+	output logic        clocks_locked,
+	output logic        video_data_r,
+	output logic        video_data_g,
+	output logic        video_data_b,
+	output logic        video_dataEnable,
+	output logic        video_vblank,
+	output logic        video_hblank,
+	input  wire         video_external_clock,
+	input  wire         video_external_active,
+	input  wire         video_external_hdmi,
+	input  wire  [10:0] video_external_x,
+	input  wire   [9:0] video_external_y,
+	input  wire         video_external_sync,
+	input  wire         video_external_frame,
+	output logic [23:0] video_external_color,
+	output logic        video_external_enable,
+	input  wire         video_frames_write,
+	input  wire         video_frames_drop,
+	output logic signed [15:0] audio_left,
+	output logic signed [15:0] audio_right,
+	input  wire         host_mem_enable,
+	input  wire         host_mem_write,
+	output logic        host_mem_done,
+	input  wire  [31:0] host_mem_address,
+	output logic [31:0] host_mem_dataRead,
+	input  wire  [31:0] host_mem_dataWrite,
+	input  wire         host_commandHost_request,
+	output logic        host_commandHost_busy,
+	output logic        host_commandHost_done,
+	output logic        host_commandHost_error,
+	output logic        host_commandCore_request,
+	input  wire         host_commandCore_busy,
+	input  wire         host_commandCore_done,
+	input  wire         host_commandCore_error,
+	input  wire         input_buttons_a,
+	input  wire         input_buttons_b,
+	input  wire         input_buttons_x,
+	input  wire         input_buttons_y,
+	input  wire         input_buttons_up,
+	input  wire         input_buttons_down,
+	input  wire         input_buttons_left,
+	input  wire         input_buttons_right,
+	input  wire         input_buttons_l,
+	input  wire         input_buttons_r,
+	input  wire         input_buttons_start,
+	input  wire         input_buttons_select,
+	output logic        sdram_clock,
+	output logic  [1:0] sdram_cke,
+	output logic  [1:0] sdram_cs,
+	output logic        sdram_ras,
+	output logic        sdram_cas,
+	output logic        sdram_we,
+	output logic  [1:0] sdram_dqm,
+	output logic  [1:0] sdram_bank,
+	output logic [12:0] sdram_address,
+	input  wire  [15:0] sdram_dataIn,
+	output logic [15:0] sdram_dataOut,
+	output logic        sdram_dataDir,
+	output logic        sram_ceN,
+	output logic        sram_weN,
+	output logic        sram_oeN,
+	output logic  [1:0] sram_writeMaskN,
+	output logic [17:0] sram_address,
+	input  wire  [15:0] sram_dataIn,
+	output logic [15:0] sram_dataOut,
+	output logic        sram_dataDir
+);
+
+	localparam int unsigned CPU_HZ = 75_000_000;
+
+	// ---------------------------------------------------------------------
+	// Clocks
+	// ---------------------------------------------------------------------
+	wire clk_cpu, clk_mem, pll_locked;
+	gb_clocks #(.DISPLAY_DIVIDER(DISPLAY_DIVIDER)) clocks (
+		.clk_in_50mhz (clocks_clockIn50M),
+		.clk_cpu      (clk_cpu),
+		.clk_mem      (clk_mem),
+		.clk_spi      (clocks_clockOutSpi),
+		.clk_display  (clocks_clockOutDisplay),
+		.locked       (pll_locked)
+	);
+	assign clocks_clockOutSystem = clk_mem;
+	assign clocks_locked         = pll_locked;
+	// `clock` is clk_mem handed back by the framework; logic here uses clk_mem
+	// (the same net) and the framework's synchronous `reset`.
+
+	// ---------------------------------------------------------------------
+	// Host protocol
+	// ---------------------------------------------------------------------
+	localparam [4:0] ROM_AT = 5'd7;      // the ROM in chip 0's top 4 MB (28 MB)
+	wire        core_reset, rom_loaded, act_reset, act_eject, act_insert;
+	wire        mount_req, host_le;
+	wire        cc_load;
+	wire [191:0] cc_params;
+	wire  [95:0] cc_results;
+	wire        buf_en, buf_we;
+	wire [11:0] buf_addr;
+	wire [31:0] buf_wdata, buf_rdata, dbg_cd;
+	wire  [7:0] host_ram_mb;
+	wire  [2:0] host_mon_id;
+	wire        up_wr, up_busy;
+	wire [26:0] up_addr;
+	wire  [7:0] up_data;
+	wire [31:0] dbg_host;
+	wire        hid_move, hid_btn_wr, hid_key_wr;
+	wire [31:0] hid_motion;
+	wire  [2:0] hid_btn;
+	wire  [8:0] hid_key;
+
+	gb_host host (
+		.clk          (clk_mem),
+		.reset        (reset),
+		.mem_enable   (host_mem_enable),
+		.mem_write    (host_mem_write),
+		.mem_address  (host_mem_address),
+		.mem_dataWrite(host_mem_dataWrite),
+		.mem_dataRead (host_mem_dataRead),
+		.mem_done     (host_mem_done),
+		.cmd_request  (host_commandHost_request),
+		.cmd_busy     (host_commandHost_busy),
+		.cmd_done     (host_commandHost_done),
+		.cmd_error    (host_commandHost_error),
+		.rom_at       (ROM_AT),
+		.up_wr        (up_wr),
+		.up_addr      (up_addr),
+		.up_data      (up_data),
+		.up_busy      (up_busy),
+		.cc_load      (cc_load),
+		.cc_params    (cc_params),
+		.cc_results   (cc_results),
+		.buf_en       (buf_en),
+		.buf_we       (buf_we),
+		.buf_addr     (buf_addr),
+		.buf_wdata    (buf_wdata),
+		.buf_rdata    (buf_rdata),
+		.mount_req    (mount_req),
+		.host_le      (host_le),
+		.core_reset   (core_reset),
+		.rom_loaded   (rom_loaded),
+		.act_reset    (act_reset),
+		.act_eject    (act_eject),
+		.act_insert   (act_insert),
+		.ram_mb       (host_ram_mb),
+		.mon_id       (host_mon_id),
+		.hid_move     (hid_move),
+		.hid_motion   (hid_motion),
+		.hid_btn_wr   (hid_btn_wr),
+		.hid_btn      (hid_btn),
+		.hid_key_wr   (hid_key_wr),
+		.hid_key      (hid_key),
+		.dbg_cd       (dbg_cd),
+		.dbg_state    (dbg_host)
+	);
+
+	// ---------------------------------------------------------------------
+	// The disks: the drives' block requests (MacPPC7300_scsidisk, memory
+	// clock) answered from the images through the MCU
+	// ---------------------------------------------------------------------
+	wire [31:0] sd_lba;
+	wire  [5:0] sd_rd, sd_wr, sd_ack, sd_blk_cnt, img_mounted;
+	wire [13:0] sd_buff_addr;
+	wire  [7:0] sd_buff_dout, sd_buff_din;
+	wire        sd_buff_wr, img_readonly;
+	wire [63:0] img_size;
+
+	gb_maccd cd (
+		.clk          (clk_mem),
+		.reset        (reset),
+		.host_le      (host_le),
+		.mount_req    (mount_req),
+		.sd_lba       (sd_lba),
+		.sd_rd        (sd_rd),
+		.sd_wr        (sd_wr),
+		.sd_ack       (sd_ack),
+		.sd_buff_addr (sd_buff_addr),
+		.sd_buff_dout (sd_buff_dout),
+		.sd_buff_din  (sd_buff_din),
+		.sd_buff_wr   (sd_buff_wr),
+		.img_mounted  (img_mounted),
+		.img_size     (img_size),
+		.img_readonly (img_readonly),
+		.cc_request   (host_commandCore_request),
+		.cc_done      (host_commandCore_done),
+		.cc_error     (host_commandCore_error),
+		.cc_load      (cc_load),
+		.cc_params    (cc_params),
+		.cc_results   (cc_results),
+		.buf_en       (buf_en),
+		.buf_we       (buf_we),
+		.buf_addr     (buf_addr),
+		.buf_wdata    (buf_wdata),
+		.buf_rdata    (buf_rdata),
+		.dbg          (dbg_cd)
+	);
+
+	// ---------------------------------------------------------------------
+	// Reset and the options a running Mac cannot follow (memory clock); as
+	// MacPPC7300.sv on MiSTer
+	// ---------------------------------------------------------------------
+	reg  [1:0] locked_m = 2'b00;
+	always @(posedge clk_mem) locked_m <= {locked_m[0], pll_locked};
+	wire sdram_init = ~locked_m[1];
+	wire sdram_ready;
+
+	wire       power_wake;
+	reg  [1:0] wake_m = 2'b00;
+	always @(posedge clk_mem) wake_m <= {wake_m[0], power_wake};
+
+	reg cpu_reset_m = 1'b1;
+	always @(posedge clk_mem)
+		cpu_reset_m <= reset | ~sdram_ready | core_reset | act_reset | wake_m[1];
+
+	reg  [7:0] ram_mb = 8'd16;
+	always @(posedge clk_mem) if (cpu_reset_m) ram_mb <= host_ram_mb;
+
+	// the same, in the CPU's clock
+	reg  [2:0] cpu_reset_s = 3'b111;
+	reg  [7:0] ram_mb_c [2];
+	always @(posedge clk_cpu) begin
+		cpu_reset_s <= {cpu_reset_s[1:0], cpu_reset_m};
+		ram_mb_c[0] <= ram_mb;
+		ram_mb_c[1] <= ram_mb_c[0];
+	end
+	wire cpu_reset = cpu_reset_s[2];
+
+	// the 13-inch RGB's AppleSense codes (MacPPC7300.sv's monitor 1): 640 x 480
+	localparam [2:0] MON_STD = 3'd6;
+	localparam [5:0] MON_EXT = 6'h2B;
+
+	// the clock: seconds since 1904 from the build's time (the host gives
+	// the core no wall-clock time), counted in the memory clock and taken
+	// in the CPU's once seen the same twice
+	reg [26:0] sec_div = 27'd0;
+	reg [31:0] mac_secs_m = 32'(BUILD_UNIX_TIME) + 32'd2082844800;
+	always @(posedge clk_mem) begin
+		sec_div <= (sec_div == 27'd99_999_999) ? 27'd0 : sec_div + 27'd1;
+		if (sec_div == 27'd99_999_999) mac_secs_m <= mac_secs_m + 32'd1;
+	end
+	reg [31:0] mac_secs_s [2];
+	reg [31:0] clock_secs = 32'd0;
+	always @(posedge clk_cpu) begin
+		mac_secs_s[0] <= mac_secs_m;
+		mac_secs_s[1] <= mac_secs_s[0];
+		if (mac_secs_s[1] == mac_secs_s[0]) clock_secs <= mac_secs_s[1];
+	end
+	wire clock_ok = clock_secs != 32'd0;
+
+	// ---------------------------------------------------------------------
+	// Input: the pad is the mouse (gb_pad's buttons; the 7300's ADB moves
+	// the pointer with the D-pad or the stick: no controller, "stick moves
+	// pointer")
+	// ---------------------------------------------------------------------
+	wire [15:0] joystick_0, ball_stick;
+	gb_pad pad (
+		.clk      (clk_mem),
+		.b_a      (input_buttons_a),     .b_b     (input_buttons_b),
+		.b_x      (input_buttons_x),     .b_y     (input_buttons_y),
+		.b_up     (input_buttons_up),    .b_down  (input_buttons_down),
+		.b_left   (input_buttons_left),  .b_right (input_buttons_right),
+		.b_l      (input_buttons_l),     .b_r     (input_buttons_r),
+		.b_start  (input_buttons_start), .b_select(input_buttons_select),
+		.joystick (joystick_0),
+		.stick    (ball_stick),
+		.ball_mode()
+	);
+	// {stick moves pointer, controller 0 (none), right stick, left stick, buttons}
+	wire [51:0] joy  = {1'b1, 3'd0, 16'd0, ball_stick, joystick_0};
+
+	// a keyboard and a mouse on the dock (the firmware forks' reports) as the
+	// PS/2 keyboard and mouse MacPPC7300_adb takes from MiSTer's hps_io
+	wire [10:0] ps2_key;
+	wire [24:0] ps2_mouse;
+	gb_hid hid (
+		.clk      (clk_mem),
+		.reset    (reset),
+		.m_move   (hid_move),
+		.m_dx     (hid_motion[15:0]),
+		.m_dy     (hid_motion[31:16]),
+		.m_btn_wr (hid_btn_wr),
+		.m_btn    (hid_btn),
+		.k_wr     (hid_key_wr),
+		.k_event  (hid_key),
+		.ps2_key  (ps2_key),
+		.ps2_mouse(ps2_mouse)
+	);
+
+	// ---------------------------------------------------------------------
+	// The 7300
+	// ---------------------------------------------------------------------
+	wire         b_req, b_we, b_line, b_ack;
+	wire [31:2]  b_addr;
+	wire  [3:0]  b_be;
+	wire [255:0] b_wdata, b_rdata;
+
+	wire         ddr_busy, ddr_dout_ready, ddr_rd, ddr_we;
+	wire  [7:0]  ddr_burstcnt, ddr_be;
+	wire [28:0]  ddr_addr;
+	wire [63:0]  ddr_dout, ddr_din;
+
+	wire  [15:0] snd_left, snd_right;
+	wire signed [15:0] cd_left, cd_right;
+
+	wire         mac_ce, mac_hs, mac_vs, mac_hblank, mac_vblank;
+	wire  [7:0]  mac_r, mac_g, mac_b;
+	wire         cpu_held, modem_txd;
+
+	MacPPC7300_system #(
+		.CPU_HZ(CPU_HZ), .CPU_HZ_FAST(CPU_HZ), .TB_HZ(12_500_000), .L2_KB(0),
+		.TRACE(0), .SOUND_IN_DMA(0), .PERF(0), .SND_TRACE(0),
+		.IC_IDXW(7), .DC_IDXW(7), .BTB_BITS(9), .ITT_BITS(9)
+	) system (
+		.clk(clk_cpu), .cpu_fast(1'b0), .reset(cpu_reset), .cpu_in_reset(cpu_held), .power_wake,
+		.reset_pc(32'hFFF00100), .ram_mb(ram_mb_c[1]), .rom_at(ROM_AT), .boot_memtest(1'b0), .l2_on(1'b0),
+
+		.clk_b(clk_mem), .reset_b(cpu_reset_m),
+		.b_req, .b_we, .b_line, .b_addr, .b_be, .b_wdata, .b_ack, .b_rdata,
+
+		.cpu_req(), .cpu_we(), .cpu_line(), .cpu_addr(), .cpu_be(), .cpu_wdata(),
+		.cpu_ack(), .cpu_rdata(), .cpu_irq(), .cpu_tb_tick(),
+
+		.modem_txd, .modem_rxd(1'b1), .modem_cts(1'b0), .modem_rts(), .modem_midi(),
+		.snd_left, .snd_right,
+		.adc_mode(2'd0), .adc_convst(), .adc_sck(), .adc_sdi(), .adc_sdo(1'b0),
+
+		.nv_ld_we(1'b0), .nv_ld_re(1'b0), .nv_ld_addr(13'd0), .nv_ld_data(8'd0),
+		.nv_ld_rack(), .nv_ld_q(), .nv_wr_cpu(),
+		.mon_std(MON_STD), .mon_ext(MON_EXT),
+		.ps2_key, .ps2_mouse, .joy,
+		.clock_ok, .clock_secs,
+
+		.img_mounted, .img_size, .img_readonly,
+		.sd_lba, .sd_rd, .sd_wr, .sd_blk_cnt, .sd_ack,
+		.sd_buff_addr, .sd_buff_dout, .sd_buff_din, .sd_buff_wr, .disk_busy(),
+		.cd_left, .cd_right,
+		.fd_mounted(1'b0), .fd_lba(), .fd_rd(), .fd_blk_cnt(), .fd_ack(1'b0),
+
+		.vram_ack(), .vram_we(), .vram_line(), .vram_addr(), .vram_rdata(),
+		.dma_wr(), .dma_wr_line(), .dma_wr_addr(), .dma_wr_be(), .dma_wr_data(),
+
+		.net_on(1'b0), .tr_mesh(1'b0),
+
+		.ddr_busy, .ddr_burstcnt, .ddr_addr, .ddr_dout, .ddr_dout_ready,
+		.ddr_rd, .ddr_din, .ddr_be, .ddr_we,
+
+		.vid_ce(mac_ce), .vid_r(mac_r), .vid_g(mac_g), .vid_b(mac_b),
+		.vid_hs(mac_hs), .vid_vs(mac_vs), .vid_hblank(mac_hblank), .vid_vblank(mac_vblank),
+
+		.dbg_status(), .dbg_passes(), .dbg_errors(), .dbg_first(),
+		.trace_valid(), .trace_last(), .trace_pc(), .trace_insn(),
+		.trace_reg2_we(), .trace_reg2_idx(), .trace_reg2_val(), .trace_fold(), .trace_fold_insn(),
+		.trace_reg_we(), .trace_reg_idx(), .trace_reg_val(),
+		.trace_cr(), .trace_xer(), .trace_lr(), .trace_ctr(), .trace_fpscr(), .trace_msr(),
+		.trace_dreq(), .trace_dwe(), .trace_dkind(), .trace_daddr(), .trace_dbe(), .trace_dwdata(),
+		.perf_cnt()
+	);
+
+	// ---------------------------------------------------------------------
+	// Memory: the VRAM's port and the CPU's on one SDRAM controller
+	// ---------------------------------------------------------------------
+	wire         v_req, v_we, v_line, v_ack;
+	wire [26:2]  v_addr;
+	wire  [3:0]  v_be;
+	wire [31:0]  v_lbe;
+	wire  [3:0]  v_nl;
+	wire         v_pri, v_lvalid, v_wtake;
+	wire [255:0] v_wdata;
+
+	gb_vram_port vram (
+		.clk            (clk_mem),
+		.reset          (cpu_reset_m),
+		.ddr_busy, .ddr_burstcnt, .ddr_addr, .ddr_dout, .ddr_dout_ready,
+		.ddr_rd, .ddr_din, .ddr_be, .ddr_we,
+		.m_req          (v_req),
+		.m_we           (v_we),
+		.m_line         (v_line),
+		.m_addr         (v_addr),
+		.m_be           (v_be),
+		.m_nl           (v_nl),
+		.m_pri          (v_pri),
+		.m_lbe          (v_lbe),
+		.m_wdata        (v_wdata),
+		.m_ack          (v_ack),
+		.m_rdata        (b_rdata),
+		.m_lvalid       (v_lvalid),
+		.m_wtake        (v_wtake)
+	);
+
+	wire  [1:0] sd_ncs;
+	wire        sd_cke;
+	wire        sd_dqml, sd_dqmh;
+	wire [15:0] sd_dq_out;
+	wire        sd_dq_oe;
+
+	gb_sdram #(.CLK_MHZ(100)) sdram (
+		.clk     (clk_mem),
+		.init    (sdram_init),
+		.ready   (sdram_ready),
+		.a_req   (v_req), .a_we (v_we), .a_line (v_line), .a_addr (v_addr), .a_be (v_be), .a_nl (v_nl),
+		.a_pri   (v_pri), .a_lbe (v_lbe), .a_wdata (v_wdata), .a_ack (v_ack), .a_lvalid (v_lvalid), .a_wtake (v_wtake),
+		.b_req   (b_req), .b_we (b_we), .b_line (b_line), .b_addr (b_addr[26:2]), .b_be (b_be),
+		.b_lbe   (32'hFFFF_FFFF), .b_wdata (b_wdata), .b_ack (b_ack),   // the CPU's lines are whole
+		.rdata   (b_rdata),
+		.up_wr   (up_wr), .up_addr (up_addr), .up_data (up_data), .up_busy (up_busy),
+		.SDRAM_A (sdram_address), .SDRAM_BA (sdram_bank), .SDRAM_nCS (sd_ncs),
+		.SDRAM_nRAS (sdram_ras), .SDRAM_nCAS (sdram_cas), .SDRAM_nWE (sdram_we),
+		.SDRAM_DQML (sd_dqml), .SDRAM_DQMH (sd_dqmh), .SDRAM_CKE (sd_cke),
+		.dq_out  (sd_dq_out), .dq_oe (sd_dq_oe), .dq_in (sdram_dataIn)
+	);
+	// the two chips are two ranks of one bus, each with its own select (the
+	// framework's sdram_cs is the active-low pins), a register each
+	assign sdram_cs      = sd_ncs;
+	assign sdram_cke     = {sd_cke, sd_cke};
+	assign sdram_dqm     = {sd_dqmh, sd_dqml};
+	assign sdram_dataOut = sd_dq_out;
+	assign sdram_dataDir = sd_dq_oe;
+
+	// the SDRAM's clock: the memory clock inverted, from an output DDR
+	// register (Sorgelig's sdram.sv; the MiSTer top's altddio_out)
+	ODDR #(
+		.DDR_CLK_EDGE("SAME_EDGE"),
+		.INIT(1'b0),
+		.SRTYPE("SYNC")
+	) sdram_clk_oddr (
+		.Q (sdram_clock),
+		.C (clk_mem),
+		.CE(1'b1),
+		.D1(1'b0),
+		.D2(1'b1),
+		.R (1'b0),
+		.S (1'b0)
+	);
+
+	// ---------------------------------------------------------------------
+	// The picture: the stream's timing to the framework, the pixels into the
+	// core's own frames
+	// ---------------------------------------------------------------------
+	wire px_de = mac_ce && !mac_hblank && !mac_vblank;
+	assign video_dataEnable = px_de;
+	assign video_hblank     = mac_hblank;
+	assign video_vblank     = mac_vblank;
+	assign video_data_r     = 1'b0;
+	assign video_data_g     = 1'b0;
+	assign video_data_b     = 1'b0;
+	assign video_external_enable = 1'b1;
+
+	gb_fb fb (
+		.clk            (clk_mem),
+		.reset          (reset),
+		.px_de          (px_de),
+		.px_rgb         ({mac_r, mac_g, mac_b}),
+		.px_hblank      (mac_hblank),
+		.px_vblank      (mac_vblank),
+		.wr_frame       (video_frames_write),
+		.wr_drop        (video_frames_drop),
+		.sram_ceN, .sram_weN, .sram_oeN, .sram_writeMaskN, .sram_address,
+		.sram_dataIn, .sram_dataOut, .sram_dataDir,
+		.clk_av         (video_external_clock),
+		.av_hdmi        (video_external_hdmi),
+		.av_sync        (video_external_sync),
+		.av_frame       (video_external_frame),
+		.av_x           (video_external_x),
+		.av_y           (video_external_y),
+		.av_color       (video_external_color),
+		.dbg_lines      (),
+		.dbg_late       (),
+		.dbg_overflow   ()
+	);
+
+	// ---------------------------------------------------------------------
+	// Audio: AWACS and the CD's, mixed and clipped (as on MiSTer)
+	// ---------------------------------------------------------------------
+	wire signed [17:0] mix_l = $signed({{2{snd_left[15]}}, snd_left})   + $signed({{2{cd_left[15]}}, cd_left});
+	wire signed [17:0] mix_r = $signed({{2{snd_right[15]}}, snd_right}) + $signed({{2{cd_right[15]}}, cd_right});
+	always @(posedge clk_mem) begin
+		audio_left  <= (mix_l > 18'sd32767) ? 16'h7FFF : (mix_l < -18'sd32768) ? 16'h8000 : mix_l[15:0];
+		audio_right <= (mix_r > 18'sd32767) ? 16'h7FFF : (mix_r < -18'sd32768) ? 16'h8000 : mix_r[15:0];
+	end
+
+endmodule
+
+`default_nettype wire

@@ -1,0 +1,61 @@
+{
+	"files": [
+		{
+			"id": 3,
+			"label": "Power Macintosh 7300 ROM",
+			"filename": "boot0.rom",
+			"optional": false,
+			"read_only": true,
+			"address": "0x10000000",
+			"exact_size": "0x400000"
+		},
+		{
+			"id": 4,
+			"label": "Hard Disk",
+			"extensions": [
+				"hda",
+				"img",
+				"vhd"
+			],
+			"user_selected": true,
+			"optional": true,
+			"on_demand": true
+		},
+		{
+			"id": 0,
+			"label": "CD-ROM",
+			"extensions": [
+				"cue",
+				"bin",
+				"iso",
+				"toast"
+			],
+			"user_selected": true,
+			"optional": true,
+			"read_only": true,
+			"on_demand": true
+		},
+		{
+			"id": 5,
+			"label": "CD-ROM cue",
+			"extensions": [
+				"cue"
+			],
+			"dependent_on_0": true,
+			"optional": true,
+			"read_only": true,
+			"on_demand": true
+		},
+		{
+			"id": 6,
+			"label": "CD-ROM bin",
+			"extensions": [
+				"bin"
+			],
+			"dependent_on_0": true,
+			"optional": true,
+			"read_only": true,
+			"on_demand": true
+		}
+	]
+}

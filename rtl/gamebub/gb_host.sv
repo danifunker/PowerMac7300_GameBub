@@ -138,17 +138,18 @@ module gb_host #(
 	localparam [11:0] SET_ACT_RESET = 12'h100;  // action: reset the Mac
 	localparam [11:0] SET_ACT_EJECT = 12'h104;  // action: the eject button
 	localparam [11:0] SET_ACT_INSERT= 12'h108;  // action: the disc back in
-	localparam [11:0] SET_MEMORY    = 12'h200;  // 0: 8 MB, 1: 16 MB, 2: 24 MB
+	localparam [11:0] SET_MEMORY    = 12'h200;  // 0: 8 MB, 1: 16 MB, 2: 24 MB, 3: 32 MB
 	localparam [11:0] SET_VIDEO     = 12'h204;  // 0: NTSC, 1: VGA, 2: PAL
 
-	reg  [31:0] set_memory = 32'd2;
+	reg  [31:0] set_memory = 32'd3;
 	reg  [31:0] set_video  = 32'd0;
 	reg  [15:0] act_reset_cnt = 16'd0;
 	reg  [23:0] act_eject_cnt = 24'd0;  // 0.17 s: the ROM looks every two ticks
 
 	assign act_reset = act_reset_cnt != 16'd0;
 	assign act_eject = act_eject_cnt != 24'd0;
-	assign ram_mb    = (set_memory == 32'd2) ? 8'd24 : (set_memory == 32'd1) ? 8'd16 : 8'd8;
+	assign ram_mb    = (set_memory == 32'd3) ? 8'd32 : (set_memory == 32'd2) ? 8'd24 :
+	                  (set_memory == 32'd1) ? 8'd16 : 8'd8;
 	assign mon_id    = (set_video == 32'd1) ? 3'd6 : (set_video == 32'd2) ? 3'd3 : 3'd5;
 
 	// ---------------------------------------------------------------------

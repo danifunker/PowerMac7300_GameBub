@@ -7,8 +7,8 @@
 | Machine | The Power Macintosh 7300's board (TNT: Hammerhead memory, Bandit PCI, Grand Central I/O, Control video, Cuda), from the MiSTer core (`../MacPPC7300_MiSTer`) |
 | CPU | A PowerPC 603 at 75 MHz (DSPPC603, the Bandai Pippin core's: `../BandaiPippin_MiSTer`), in the 604e's place. No 7300 had a 603: the real ones ran a 604e at 166-200 MHz, which this FPGA cannot. The 7300 ROM runs a 603 (it boots dingusppc's 7300 with a 603's PVR to the Mac OS 7.6.1 Finder) |
 | CPU sizes | The 603's 8 KB two-way caches; BTB and indirect target table of 512 entries; no L2 |
-| RAM | 8, 16 or 24 MB (the menu), SDRAM chip 0; the ROM in its top 4 MB |
-| VRAM | 4 MB (Control's standard and optional banks), SDRAM chip 1 |
+| RAM | 8, 16, 24 or 32 MB (the menu, 32 by default), SDRAM chip 1 alone: the CPU's RAM never waits behind the picture |
+| VRAM | 4 MB (Control's standard and optional banks), SDRAM chip 0, with the ROM in that chip's top 4 MB (2026-12-13 evening: was RAM and ROM on chip 0, the VRAM alone on chip 1, which left RAM at 24 MB) |
 | Picture | 640 x 480: the monitor is Apple's 13-inch RGB, kept by the core in two frames of its own (the Minimig port's framework patches, as the Pippin port) |
 | Disks | A hard disk image (`.hda`, `.img`, `.vhd`), read and written on the SD card; a floppy image (400K, 800K, 720K, 1.44 MB, raw or DiskCopy 4.2), read only; a CD image (CHD through `scripts/chd2cue.sh`, CUE/BIN, ISO, Toast) with its audio. Each is taken at the Mac's start |
 | NVRAM | Grand Central's 8 KB NVRAM (Mac OS's PRAM: startup disk, sound, the Monitors and other control panels' settings) kept in `MacPPC7300.nvr` in the core's folder: loaded at each start, saved by the host when the core is left normally (the Mac LC port's way with its PRAM; `gb_nvram.sv`) |
@@ -94,3 +94,7 @@ memory +0.252 ns, SPI +0.093 ns; 50,271 LUTs, slices 96.5 %.
 The NVRAM's build (19:21): all constraints met. CPU +0.108 ns, memory
 +0.241 ns, SPI +0.347 ns; 50,386 LUTs (79.5 %), slices 95.7 %, 69 block RAM
 tiles.
+
+The 32 MB layout's build (20:03): all constraints met. CPU +0.355 ns, memory
++0.095 ns; 50,424 LUTs. sim/vram/run_swap.sh checks the controller with this
+layout (seeds 1-3).

@@ -17,7 +17,7 @@
 //                       (the MiSTer Main's Mac CD part: the answers, the
 //                       audio player)
 //   gb_sdram            both SDRAM chips on their shared bus (two ranks):
-//                       chip 0 the RAM and the ROM, chip 1 Control's VRAM;
+//                       chip 0 Control's VRAM and the ROM, chip 1 the RAM;
 //                       two ports, one chip's row opened and closed while the
 //                       other moves data
 //   gb_vram_port        Control's DDR3 port (the VRAM) onto the controller's
@@ -137,7 +137,17 @@ module ppc7300_gamebub #(
 	// ---------------------------------------------------------------------
 	// Host protocol
 	// ---------------------------------------------------------------------
-	localparam [4:0] ROM_AT = 5'd7;      // the ROM in chip 0's top 4 MB (28 MB)
+	// The SDRAM (gb_sdram's byte offsets: chip 0 at 0, chip 1 at 0x400_0000, 32 MB each):
+	//   chip 0   0x000_0000  Control's VRAM, 4 MB (gb_vram_port VBASE)
+	//            0x1C0_0000  the ROM, 4 MB
+	//   chip 1   0x400_0000  the RAM, up to 32 MB: its own chip, never behind the picture
+	// The machine packs its RAM from offset 0 and puts the ROM at ROM_AT x 4 MB (32 MB);
+	// sd_map moves each to its chip (bits only: no adder in front of the controller).
+	localparam [4:0] ROM_AT = 5'd8;      // the ROM right above 32 MB of RAM
+	function automatic [26:0] sd_map(input [26:0] x);
+		sd_map = x[25] ? {2'b00, 3'b111, x[21:0]}     // the ROM: chip 0's top 4 MB
+		               : {1'b1, 1'b0, x[24:0]};       // the RAM: chip 1
+	endfunction
 	wire        core_reset, rom_loaded, act_reset, act_eject, act_insert;
 	wire        mount_req, host_le;
 	wire        cc_load;
@@ -452,7 +462,7 @@ module ppc7300_gamebub #(
 	wire         v_pri, v_lvalid, v_wtake;
 	wire [255:0] v_wdata;
 
-	gb_vram_port vram (
+	gb_vram_port #(.VBASE(27'h000_0000)) vram (
 		.clk            (clk_mem),
 		.reset          (cpu_reset_m),
 		.ddr_busy, .ddr_burstcnt, .ddr_addr, .ddr_dout, .ddr_dout_ready,
@@ -474,6 +484,8 @@ module ppc7300_gamebub #(
 
 	wire  [1:0] sd_ncs;
 	wire        sd_cke;
+	wire [26:0] sd_b_full = sd_map({b_addr[26:2], 2'b00});
+	wire [26:2] sd_b_addr = sd_b_full[26:2];
 	wire        sd_dqml, sd_dqmh;
 	wire [15:0] sd_dq_out;
 	wire        sd_dq_oe;
@@ -484,10 +496,10 @@ module ppc7300_gamebub #(
 		.ready   (sdram_ready),
 		.a_req   (v_req), .a_we (v_we), .a_line (v_line), .a_addr (v_addr), .a_be (v_be), .a_nl (v_nl),
 		.a_pri   (v_pri), .a_lbe (v_lbe), .a_wdata (v_wdata), .a_ack (v_ack), .a_lvalid (v_lvalid), .a_wtake (v_wtake),
-		.b_req   (b_req), .b_we (b_we), .b_line (b_line), .b_addr (b_addr[26:2]), .b_be (b_be),
+		.b_req   (b_req), .b_we (b_we), .b_line (b_line), .b_addr (sd_b_addr), .b_be (b_be),
 		.b_lbe   (32'hFFFF_FFFF), .b_wdata (b_wdata), .b_ack (b_ack),   // the CPU's lines are whole
 		.rdata   (b_rdata),
-		.up_wr   (up_wr), .up_addr (up_addr), .up_data (up_data), .up_busy (up_busy),
+		.up_wr   (up_wr), .up_addr (sd_map(up_addr)), .up_data (up_data), .up_busy (up_busy),
 		.SDRAM_A (sdram_address), .SDRAM_BA (sdram_bank), .SDRAM_nCS (sd_ncs),
 		.SDRAM_nRAS (sdram_ras), .SDRAM_nCAS (sdram_cas), .SDRAM_nWE (sdram_we),
 		.SDRAM_DQML (sd_dqml), .SDRAM_DQMH (sd_dqmh), .SDRAM_CKE (sd_cke),

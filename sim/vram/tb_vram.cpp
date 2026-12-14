@@ -31,7 +31,8 @@
 
 #include "sdram_chip.h"
 
-static const uint32_t DDR_BASE = 0x06000000, VBASE = 0x04000000, VBEATS = (1u << 20) / 8;
+static const uint32_t DDR_BASE = 0x06000000, VBEATS = (1u << 20) / 8;
+static uint32_t VBASE = 0x04000000, CBASE = 0;   // --swap: the VRAM on chip 0, the CPU's RAM on chip 1 (the 7300's layout)
 
 int main(int argc, char** argv) {
 	long count = 30000;
@@ -40,6 +41,7 @@ int main(int argc, char** argv) {
 		std::string a = argv[i];
 		if (a == "--count" && i + 1 < argc) count = std::atol(argv[++i]);
 		else if (a == "--seed" && i + 1 < argc) seed = (unsigned)std::strtoul(argv[++i], nullptr, 0);
+		else if (a == "--swap") { VBASE = 0; CBASE = 0x04000000; }
 	}
 	auto ctx = std::make_unique<VerilatedContext>();
 	ctx->commandArgs(argc, argv);
@@ -65,7 +67,7 @@ int main(int argc, char** argv) {
 	auto c_new = [&]() {
 		c.we = rng() % 2; c.line = rng() % 2;
 		uint32_t addr = (rng() % 2) ? hot + rng() % 65536 : rng() % (28u << 20);
-		c.addr = addr & (c.line ? ~31u : ~3u);
+		c.addr = CBASE + (addr & (c.line ? ~31u : ~3u));
 		c.be = c.line ? 0xF : (rng() % 15 + 1);
 		for (int k = 0; k < 8; k++) c.wdata[k] = rng();
 		if (c.line) for (int k = 0; k < 8; k++) { if (c.we) wr32(c.addr + 4 * k, c.wdata[7 - k], 0xF); c.expect[7 - k] = rd32(c.addr + 4 * k); }

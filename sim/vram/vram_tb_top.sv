@@ -3,7 +3,8 @@
 // the C++ chip model in tb_vram.cpp. One clock (the memory clock).
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
-module vram_tb_top (
+module vram_tb_top #(parameter logic [26:0] VBASE = 27'h400_0000)
+(
 	input  logic         clk,
 	input  logic         init,
 	output logic         ready,
@@ -41,7 +42,7 @@ module vram_tb_top (
 	logic  [3:0]  v_nl;
 	logic         v_lvalid, v_wtake, v_pri;
 	logic [255:0] v_wdata;
-	gb_vram_port vram (
+	gb_vram_port #(.VBASE(VBASE)) vram (
 		.clk(clk), .reset(init),
 		.ddr_busy, .ddr_burstcnt, .ddr_addr, .ddr_dout, .ddr_dout_ready,
 		.ddr_rd, .ddr_din, .ddr_be, .ddr_we,

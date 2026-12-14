@@ -10,6 +10,15 @@
 			"exact_size": "0x400000"
 		},
 		{
+			"id": 1,
+			"label": "NVRAM",
+			"filename": "MacPPC7300.nvr",
+			"optional": true,
+			"initialize": true,
+			"address": "0x30000000",
+			"max_size": "0x2000"
+		},
+		{
 			"id": 4,
 			"label": "Hard Disk",
 			"extensions": [

@@ -11,6 +11,7 @@
 | VRAM | 4 MB (Control's standard and optional banks), SDRAM chip 1 |
 | Picture | 640 x 480: the monitor is Apple's 13-inch RGB, kept by the core in two frames of its own (the Minimig port's framework patches, as the Pippin port) |
 | Disks | A hard disk image (`.hda`, `.img`, `.vhd`), read and written on the SD card; a floppy image (400K, 800K, 720K, 1.44 MB, raw or DiskCopy 4.2), read only; a CD image (CHD through `scripts/chd2cue.sh`, CUE/BIN, ISO, Toast) with its audio. Each is taken at the Mac's start |
+| NVRAM | Grand Central's 8 KB NVRAM (Mac OS's PRAM: startup disk, sound, the Monitors and other control panels' settings) kept in `MacPPC7300.nvr` in the core's folder: loaded at each start, saved by the host when the core is left normally (the Mac LC port's way with its PRAM; `gb_nvram.sv`) |
 | Input | The pad is the mouse (D-pad or stick moves the pointer, A clicks). A USB keyboard and mouse on the dock with the Minimig port's firmware forks (section 4) |
 | Framework | v1.1.0 (`ea5a519`) with the Minimig port's five patches in `patches/framework/`, applied by `tools/patch_framework.sh` |
 | Licence | GPL-3.0-or-later: the machine is GPL-2.0-or-later (the 7300 and Pippin cores), the Game Bub layer and the Minimig port's patches GPL-3.0-or-later |
@@ -34,6 +35,7 @@ DSPPC604 becomes a DSPPC603 (its two extra debug ports tied off). Do not edit
 | `gb_host.sv` | the host protocol, the ROM's upload, the settings, the dock's keyboard and mouse registers |
 | `gb_maccd.sv` | the disks through the MCU: the hard disk (FileRead, FileWrite, FileFlush), the floppy (FileRead) and the CD (the MiSTer Main's Mac CD layer in logic) |
 | `gb_hid.sv` | the dock's keyboard and mouse as the ADB's PS/2 inputs |
+| `gb_nvram.sv` | the NVRAM's copy: the host's file in and out, Grand Central's NVRAM loaded before the CPU starts and copied back after the Mac writes it |
 | `gb_sdram.sv`, `gb_vram_port.sv` | both SDRAM chips, the VRAM's DDR3 port on chip 1 |
 | `gb_fb.sv` | the picture's two frames |
 | `gb_pad.sv` | the buttons |
@@ -47,8 +49,8 @@ DSPPC604 becomes a DSPPC603 (its two extra debug ports tied off). Do not edit
   `--frame-at N --frame-out FILE`.
 - `sim/machine/machref/`: dingusppc's whole 7300, for device-by-device
   comparison (`--machine pm7300 --cpu 750 --pvr 00030100`).
-- `sim/maccd`, `sim/vram`, `sim/vidload`, `sim/pad`: the Pippin port's
-  benches of the Game Bub layer.
+- `sim/maccd` (with the hard disk and floppy), `sim/nvram`, `sim/hid`,
+  `sim/vram`, `sim/vidload`, `sim/pad`: the Game Bub layer's benches.
 
 ## 4. The dock's keyboard and mouse
 
@@ -88,3 +90,7 @@ divider's sticky bit (-0.17 ns) and gb_sdram's `ready` (-0.05 ns, routing).
 subtraction (the same value on 5 million operand pairs), and `ready` has a
 copy with a fanout limit for the controller's own use. Then: CPU +0.078 ns,
 memory +0.252 ns, SPI +0.093 ns; 50,271 LUTs, slices 96.5 %.
+
+The NVRAM's build (19:21): all constraints met. CPU +0.108 ns, memory
++0.241 ns, SPI +0.347 ns; 50,386 LUTs (79.5 %), slices 95.7 %, 69 block RAM
+tiles.

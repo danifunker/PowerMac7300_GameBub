@@ -152,6 +152,12 @@ module ppc7300_gamebub #(
 	wire [26:0] up_addr;
 	wire  [7:0] up_data;
 	wire [31:0] dbg_host;
+	wire        nvh_en, nvh_we, nv_hold;
+	wire [10:0] nvh_addr;
+	wire [31:0] nvh_wdata, nvh_rdata;
+	wire        nv_ld_we, nv_ld_re, nv_ld_rack, nv_wr_cpu;
+	wire [12:0] nv_ld_addr;
+	wire  [7:0] nv_ld_data, nv_ld_q;
 	wire        hid_move, hid_btn_wr, hid_key_wr;
 	wire [31:0] hid_motion;
 	wire  [2:0] hid_btn;
@@ -183,6 +189,11 @@ module ppc7300_gamebub #(
 		.buf_addr     (buf_addr),
 		.buf_wdata    (buf_wdata),
 		.buf_rdata    (buf_rdata),
+		.nv_en        (nvh_en),
+		.nv_we        (nvh_we),
+		.nv_addr      (nvh_addr),
+		.nv_wdata     (nvh_wdata),
+		.nv_rdata     (nvh_rdata),
 		.mount_req    (mount_req),
 		.host_le      (host_le),
 		.core_reset   (core_reset),
@@ -266,7 +277,7 @@ module ppc7300_gamebub #(
 
 	reg cpu_reset_m = 1'b1;
 	always @(posedge clk_mem)
-		cpu_reset_m <= reset | ~sdram_ready | core_reset | act_reset | wake_m[1];
+		cpu_reset_m <= reset | ~sdram_ready | core_reset | act_reset | wake_m[1] | nv_hold;
 
 	reg  [7:0] ram_mb = 8'd16;
 	always @(posedge clk_mem) if (cpu_reset_m) ram_mb <= host_ram_mb;
@@ -302,6 +313,24 @@ module ppc7300_gamebub #(
 		if (mac_secs_s[1] == mac_secs_s[0]) clock_secs <= mac_secs_s[1];
 	end
 	wire clock_ok = clock_secs != 32'd0;
+
+	// ---------------------------------------------------------------------
+	// The NVRAM on the SD card (files.json file 1): loaded at each start
+	// before the CPU goes, read back by the host at the core's exit
+	// ---------------------------------------------------------------------
+	gb_nvram nvram (
+		.clk        (clk_mem),
+		.core_reset (core_reset),
+		.host_le    (host_le),
+		.h_en       (nvh_en),
+		.h_we       (nvh_we),
+		.h_addr     (nvh_addr),
+		.h_wdata    (nvh_wdata),
+		.h_rdata    (nvh_rdata),
+		.hold       (nv_hold),
+		.clk_cpu    (clk_cpu),
+		.nv_ld_we, .nv_ld_re, .nv_ld_addr, .nv_ld_data, .nv_ld_rack, .nv_ld_q, .nv_wr_cpu
+	);
 
 	// ---------------------------------------------------------------------
 	// Input: the pad is the mouse (gb_pad's buttons; the 7300's ADB moves
@@ -380,8 +409,8 @@ module ppc7300_gamebub #(
 		.snd_left, .snd_right,
 		.adc_mode(2'd0), .adc_convst(), .adc_sck(), .adc_sdi(), .adc_sdo(1'b0),
 
-		.nv_ld_we(1'b0), .nv_ld_re(1'b0), .nv_ld_addr(13'd0), .nv_ld_data(8'd0),
-		.nv_ld_rack(), .nv_ld_q(), .nv_wr_cpu(),
+		.nv_ld_we, .nv_ld_re, .nv_ld_addr, .nv_ld_data,
+		.nv_ld_rack, .nv_ld_q, .nv_wr_cpu,
 		.mon_std(MON_STD), .mon_ext(MON_EXT),
 		.ps2_key, .ps2_mouse, .joy,
 		.clock_ok, .clock_secs,

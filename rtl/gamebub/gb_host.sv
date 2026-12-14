@@ -19,10 +19,12 @@
 //                             SDRAM chip 0's top 4 MB (rom_at)
 //   0x2000_0000..0x2000_1FFF  gb_maccd's cache (2048 words): FileRead's data
 //   0x2000_2000..0x2000_21FF  gb_maccd's sector buffer (128 words): FileWrite's
+//   0x3000_0000..0x3000_1FFF  the NVRAM's copy (gb_nvram, file 1): loaded at start,
+//                             read back at the core's exit (8 KB)
 //   0xF000_0000..0xF000_001C  host->core command opcode, parameters, results
 //   0xF000_1000..0xF000_101C  core->host command opcode, parameters, results
 //
-// FILES (files.json): 0 the CD image, 2 the floppy, 3 the boot ROM, 4 the hard disk, 5 and
+// FILES (files.json): 0 the CD image, 1 the NVRAM, 2 the floppy, 3 the boot ROM, 4 the hard disk, 5 and
 // 6 the CD's .cue and .bin (the selected image's name, files 0's dependents).
 //
 // FILE BYTE ORDER. The MCU packs four file bytes into each 32-bit word, in an
@@ -74,6 +76,13 @@ module gb_host #(
 	output wire [11:0] buf_addr,
 	output wire [31:0] buf_wdata,
 	input  wire [31:0] buf_rdata,
+
+	// ---- the NVRAM's copy (gb_nvram), host port ----
+	output wire        nv_en,
+	output wire        nv_we,
+	output wire [10:0] nv_addr,
+	output wire [31:0] nv_wdata,
+	input  wire [31:0] nv_rdata,
 	output reg         mount_req = 1'b0, // pulse: the Mac starts, look at the CD
 	output reg         host_le = HOST_LE_DEFAULT, // the host's byte packing (from the ROM)
 
@@ -103,6 +112,7 @@ module gb_host #(
 	// Files (files.json) and the ROM's place in the host's map
 	// ---------------------------------------------------------------------
 	localparam [2:0]  FILE_ROM      = 3'd3;
+	localparam [2:0]  FILE_NVRAM    = 3'd1;
 	localparam [31:0] ROM_HOST_ADDR = 32'h1000_0000;
 
 	// ---------------------------------------------------------------------
@@ -175,6 +185,7 @@ module gb_host #(
 	// ---------------------------------------------------------------------
 	wire        is_rom   = (mem_address[31:28] == 4'h1);
 	wire        is_buf   = (mem_address[31:14] == 18'h08000);   // 0x2000_0000..3FFF
+	wire        is_nv    = (mem_address[31:13] == 19'h18000);   // 0x3000_0000..1FFF
 	wire        is_cmd   = (mem_address[31:12] == 20'hF0000) && (mem_address[11:5] == 7'd0);
 	wire        is_ccmd  = (mem_address[31:12] == 20'hF0001) && (mem_address[11:5] == 7'd0);
 	wire        is_local = (mem_address[31:12] == 20'h00000);
@@ -205,6 +216,11 @@ module gb_host #(
 	// gb_maccd's cache: block RAM, so a read's data comes the clock after
 	// (buf_pend); the MCU touches it only while gb_maccd waits on a FileRead
 	reg         buf_pend = 1'b0;
+	reg         nv_pend = 1'b0;
+	assign nv_en    = mem_enable && !mem_done && !nv_pend && is_nv && !reset;
+	assign nv_we    = mem_write;
+	assign nv_addr  = mem_address[12:2];
+	assign nv_wdata = mem_dataWrite;
 	assign buf_en    = mem_enable && !mem_done && !buf_pend && is_buf && !reset;
 	assign buf_we    = mem_write;
 	assign buf_addr  = mem_address[13:2];
@@ -257,6 +273,7 @@ module gb_host #(
 			mem_done  <= 1'b0;
 			up_wr     <= 1'b0;
 			buf_pend  <= 1'b0;
+			nv_pend   <= 1'b0;
 			mount_req <= 1'b0;
 			hid_move   <= 1'b0;
 			hid_btn_wr <= 1'b0;
@@ -283,8 +300,15 @@ module gb_host #(
 			if (buf_pend) begin
 				mem_dataRead <= buf_rdata;
 				mem_done     <= 1'b1;
+			end else if (nv_pend) begin
+				mem_dataRead <= nv_rdata;
+				mem_done     <= 1'b1;
 			end else if (mem_enable && !mem_done) begin
-				if (is_buf) begin
+				if (is_nv) begin
+					// nv_en is high this clock: a write is in, a read's data comes next
+					if (mem_write) mem_done <= 1'b1;
+					else           nv_pend  <= 1'b1;
+				end else if (is_buf) begin
 					// buf_en is high this clock: a write is in, a read's data comes next
 					if (mem_write) mem_done <= 1'b1;
 					else           buf_pend <= 1'b1;
@@ -398,7 +422,8 @@ module gb_host #(
 						end
 					CMD_FILE_RD_START:
 						if (!arg_id_ok) cmd_state <= CS_ERROR;
-						else cmd_reg[0] <= 32'd0;     // nothing is read back yet
+						// the NVRAM's 8 KB are read back (gb_nvram keeps its copy current)
+						else cmd_reg[0] <= (arg_id == FILE_NVRAM) ? 32'd8192 : 32'd0;
 					CMD_FILE_RD_END:
 						if (!arg_id_ok) cmd_state <= CS_ERROR;
 					default:

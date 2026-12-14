@@ -2,7 +2,7 @@
 	"files": [
 		{
 			"id": 3,
-			"label": "Power Macintosh 7300 ROM",
+			"label": "7300/7600 ROM",
 			"filename": "boot0.rom",
 			"optional": false,
 			"read_only": true,

@@ -4,9 +4,9 @@
 		"id": "danifunker.PowerMac7300",
 		"name": "Power Macintosh 7300",
 		"author": "Dani Sarfati",
-		"version": "0.1.0",
-		"release_date": "2026-12-13",
-		"description": "Apple Power Macintosh 7300's machine (TNT: Hammerhead, Bandit, Grand Central, Control video) with a PowerPC 603 at 75 MHz. Development build. Needs a 7300 or 7600 ROM (4 MB) and a Mac OS 7.6.1 to 9.1 hard disk image.",
+		"version": "1.0.0",
+		"release_date": "2026-12-14",
+		"description": "Apple Power Macintosh 7300's machine (TNT: Hammerhead, Bandit, Grand Central, Control video) with a PowerPC 603 at 75 MHz. Needs a 7300 or 7600 ROM (4 MB) and a Mac OS 7.6.1 to 9.1 hard disk image.",
 		"url": "https://github.com/danifunker/PowerMac7300_GameBub",
 		"license": "GPL-3.0-or-later"
 	},

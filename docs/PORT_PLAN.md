@@ -9,13 +9,13 @@
 | CPU sizes | The 603's 8 KB two-way caches; BTB and indirect target table of 512 entries; no L2 |
 | RAM | 8, 16, 24 or 32 MB (the menu, 32 by default), SDRAM chip 1 alone: the CPU's RAM never waits behind the picture |
 | VRAM | 4 MB (Control's standard and optional banks), SDRAM chip 0, with the ROM in that chip's top 4 MB (2026-12-13 evening: was RAM and ROM on chip 0, the VRAM alone on chip 1, which left RAM at 24 MB) |
-| Picture | 640 x 480: the monitor is Apple's 13-inch RGB, kept by the core in two frames of its own (the Minimig port's framework patches, as the Pippin port) |
+| Picture | 640 x 480 at 60 Hz: the monitor is a VGA one (sense 7, extended 0x17; 2026-12-14: Apple's 13-inch RGB's 66.7 Hz outran the frames' writer and flickered), kept by the core in two frames of its own (the Minimig port's framework patches, as the Pippin port) |
 | Disks | A hard disk image (`.hda`, `.img`, `.vhd`), read and written on the SD card; a floppy image (400K, 800K, 720K, 1.44 MB, raw or DiskCopy 4.2), read only; a CD image (CHD through `scripts/chd2cue.sh`, CUE/BIN, ISO, Toast) with its audio. Each is taken at the Mac's start |
 | NVRAM | Grand Central's 8 KB NVRAM (Mac OS's PRAM: startup disk, sound, the Monitors and other control panels' settings) kept in `MacPPC7300.nvr` in the core's folder: loaded at each start, saved by the host when the core is left normally (the Mac LC port's way with its PRAM; `gb_nvram.sv`) |
 | Input | The pad is the mouse (D-pad or stick moves the pointer, A clicks). A USB keyboard and mouse on the dock with the Minimig port's firmware forks (section 4) |
 | Framework | v1.1.0 (`ea5a519`) with the Minimig port's five patches in `patches/framework/`, applied by `tools/patch_framework.sh` |
 | Licence | GPL-3.0-or-later: the machine is GPL-2.0-or-later (the 7300 and Pippin cores), the Game Bub layer and the Minimig port's patches GPL-3.0-or-later |
-| Repository | Local only until further along: no push |
+| Repository | https://github.com/danifunker/PowerMac7300_GameBub (1.0.0, 2026-12-14) |
 
 ## 2. Where things come from
 
@@ -98,3 +98,20 @@ tiles.
 The 32 MB layout's build (20:03): all constraints met. CPU +0.355 ns, memory
 +0.095 ns; 50,424 LUTs. sim/vram/run_swap.sh checks the controller with this
 layout (seeds 1-3).
+
+## 6. The first board days (2026-12-14), 1.0.0
+
+| Problem on the board | Cause and fix |
+|---|---|
+| Black screen after the chime | The BTB's metadata RAMs had two write ports (the reset sweep and the update), so Vivado built true dual-port RAMs whose reads collide with writes (Synth 8-6430): a false BTB hit sent Open Firmware's FCode evaluator astray. `patch_btb_write_late` writes them through one port. |
+| The hard disk not found | The firmware does not answer file commands as the core starts: `gb_maccd` waits MOUNT_DELAY and retries the disk's FileGetSize. A 4 GB image is not found by the firmware; 1 GB is. |
+| Flicker | The 13-inch monitor's 30.24 MHz, 66.7 Hz picture outran `gb_fb`'s writer: the core is now a VGA monitor (640 x 480, 60 Hz). |
+| The pointer too fast | The D-pad was a stick at full deflection: `gb_pad`'s DPAD_POINTER, with the Mouse speed and Mouse acceleration settings (also for the dock's mouse in `gb_hid`). |
+| CD audio cracking while loading | The MCU keeps one file open, and each switch between the disk's and the CD's image costs a close, an open and a seek (the disk's, read-write, walks its FAT chain from the start: no fast seek). The audio goes first on the drive's channel; its frames are a ring of 16 (213 ms, `patch_scsidisk_ring`); `gb_maccd`'s cache is two 32 KB ways (the disk's, the CD's); files.json asks 15,000 KB/s. |
+
+Checks added: `sim/pad` (the D-pad's speeds and acceleration), `sim/cdaudio`
+(the ring through 150 ms stalls, a seek, a stop), `sim/machine` `GBMEM=1` /
+`GBCD=1` (the machine with the board's memory controller, or with `gb_maccd`
+and a model of the firmware's file commands).
+
+The build: CPU +0.219 ns, 95 block RAM tiles of 135.

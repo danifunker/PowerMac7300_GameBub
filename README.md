@@ -31,8 +31,34 @@ A real 7300 had a 604e at 166-200 MHz, which this FPGA cannot run; the 603 at
 - A **microSD card** formatted FAT32
 - A **Power Macintosh 7300 or 7600 ROM** file (4 MB, the same file MiSTer
   calls `boot0.rom`). The ROM is copyrighted by Apple and is not included.
+  See [The ROM](#the-rom) to check that yours is the right one.
 - A bootable **hard disk image** with Mac OS 7.6.1 to 9.1, or a bootable
   Mac OS CD image
+
+### The ROM
+
+This core was developed and tested with the Power Macintosh 7300 ROM below.
+The 7600's ROM works on the MiSTer core this one comes from, but it hasn't
+been tried on the Game Bub.
+
+| | Power Macintosh 7300 (tested) | Power Macintosh 7600 |
+|---|---|---|
+| ROM version | `077D.34F2` | `077D.28F2` |
+| Apple checksum (first 4 bytes) | `960E4BE9` | `9630C68B` |
+| Size | 4,194,304 bytes (4 MB) | 4,194,304 bytes (4 MB) |
+| CRC32 | `7910cdf9` | `fdad904d` |
+| MD5 | `edcf3422d712f61f83c07efc2401cbb8` | `2623a0c438045ea04d2cc67310c97743` |
+| SHA-1 | `135532da4beaf1f9cdae202ec146660d9bcb0eba` | `3a436af3f06680d270d1325ed7787a7bb91d978f` |
+| SHA-256 | `6cedf1c52666f1f040ec7a78b68c3022d297d253fd488ca08b9688fd529c3aa0` | `098b588dbe12fdfa3d388636e431ccae69cd1c6e984801267b9b2602babbfd22` |
+
+To check a ROM on Windows (PowerShell):
+
+```powershell
+Get-FileHash boot0.rom -Algorithm SHA1
+```
+
+On Linux: `sha1sum boot0.rom` or `md5sum boot0.rom`. On macOS:
+`shasum boot0.rom` or `md5 boot0.rom`.
 
 ## Installation
 

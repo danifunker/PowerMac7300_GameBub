@@ -37,6 +37,7 @@ module MacPPC7300_cdaudio
 	output logic [31:0] a_lba,
 	output logic        a_frame,        // five blocks into the frame buffer's half a_half
 	output logic        a_half,
+	output logic [3:0]  a_slot,         // Game Bub: the slot in a ring of 16 frames
 	input  logic        a_done,
 	// bytes of the last transfer (steady once done): 0-3, 4, 12, 2352-2357
 	input  logic [31:0] cap_hdr,
@@ -46,7 +47,7 @@ module MacPPC7300_cdaudio
 	input  logic        pad_have,
 	input  logic [31:0] pad_gen,
 	// the frame buffer (2 x 2352 bytes)
-	output logic [12:0] fr_ra,
+	output logic [15:0] fr_ra,
 	input  logic [7:0]  fr_q,
 
 	output logic        toc_ready,
@@ -69,11 +70,14 @@ typedef enum logic [1:0] { A_IDLE, A_HDR, A_ST, A_FR } ast_t;
 ast_t        as;
 logic [7:0]  ast;                       // the Main's state: 0 playing
 logic        st_pend;
-logic [1:0]  fr_valid;
+logic [15:0] fr_valid;
+logic [3:0]  wp;                       // the next slot to fill
 logic [31:0] gen_r;
 logic [23:0] hold;
-logic        flush, flush_half;
-logic        frame_done, done_half;
+logic        flush;
+logic [3:0]  flush_half;
+logic        frame_done;
+logic [3:0]  done_half;
 wire         playing = ast == 8'd0;
 wire         run     = playing || (ast == 8'd3 && |fr_valid);
 
@@ -92,8 +96,8 @@ always_ff @(posedge clk) begin
 				st_pend <= 1'b0;
 				if (mounted) begin a_req <= 1'b1; a_lba <= STAT_BLK; a_frame <= 1'b0; as <= A_ST; end
 			end
-			else if (playing && mounted && toc_ready && !(&fr_valid) && hold == 0) begin
-				a_req <= 1'b1; a_lba <= FRAME_BLK; a_frame <= 1'b1; a_half <= fr_valid[0];
+			else if (playing && mounted && toc_ready && !fr_valid[wp] && hold == 0) begin
+				a_req <= 1'b1; a_lba <= FRAME_BLK; a_frame <= 1'b1; a_half <= wp[0]; a_slot <= wp;
 				as <= A_FR;
 			end
 		end
@@ -107,7 +111,7 @@ always_ff @(posedge clk) begin
 			a_req <= 1'b0;
 			ast   <= st_byte;
 			hold  <= '0;
-			if (st_byte != 8'd0) begin fr_valid <= 2'b00; flush <= 1'b1; flush_half <= 1'b0; end
+			if (st_byte != 8'd0) begin fr_valid <= '0; flush <= 1'b1; flush_half <= 4'd0; wp <= 4'd0; end
 			as <= A_IDLE;
 		end
 		A_FR: if (a_done) begin
@@ -116,11 +120,15 @@ always_ff @(posedge clk) begin
 			if (pad_have) begin
 				if (pad_gen != gen_r) begin       // the playhead moved: only this frame is current
 					gen_r      <= pad_gen;
-					fr_valid   <= a_half ? 2'b10 : 2'b01;
+					fr_valid   <= 16'd1 << a_slot;
 					flush      <= 1'b1;
-					flush_half <= a_half;
+					flush_half <= a_slot;
+					wp         <= a_slot + 4'd1;
 				end
-				else fr_valid[a_half] <= 1'b1;
+				else if (a_slot == wp) begin   // not a frame asked before a stop
+					fr_valid[a_slot] <= 1'b1;
+					wp <= a_slot + 4'd1;
+				end
 			end
 			else hold <= cpu_fast ? 24'(HOLD_CLKS_FAST) : 24'(HOLD_CLKS);
 			as <= A_IDLE;
@@ -131,14 +139,15 @@ always_ff @(posedge clk) begin
 
 	if (stop_ev || bus_rst || !mounted) begin
 		if (ast != 8'd5 || |fr_valid) begin
-			ast <= 8'd5; fr_valid <= 2'b00; flush <= 1'b1; flush_half <= 1'b0;
+			ast <= 8'd5; fr_valid <= '0; flush <= 1'b1; flush_half <= 4'd0; wp <= 4'd0;
 		end
 	end
 
 	if (reset) begin
 		as <= A_IDLE; a_req <= 1'b0; a_frame <= 1'b0; a_half <= 1'b0; a_lba <= '0;
-		ast <= 8'd5; st_pend <= 1'b0; fr_valid <= 2'b00; gen_r <= '0; hold <= '0;
-		flush <= 1'b0; flush_half <= 1'b0; toc_ready <= 1'b0; disc_audio <= 1'b0;
+		a_slot <= '0; wp <= '0;
+		ast <= 8'd5; st_pend <= 1'b0; fr_valid <= '0; gen_r <= '0; hold <= '0;
+		flush <= 1'b0; flush_half <= '0; toc_ready <= 1'b0; disc_audio <= 1'b0;
 	end
 end
 
@@ -146,11 +155,11 @@ end
 logic [31:0] acc;
 logic [9:0]  sidx;                      // the sample in the frame
 logic [2:0]  sph;
-logic        play_half;
+logic [3:0]  play_half;
 logic signed [15:0] l_t, r_t, l_p, r_p; // the samples, and the ones before
 logic [7:0]  b_lo;
 logic [16:0] frac16;                    // the segment's phase, Q16, saturating
-wire  [12:0] fbase = play_half ? 13'd2352 : 13'd0;
+wire  [15:0] fbase = 16'(play_half) * 16'd2352;
 
 always_ff @(posedge clk) begin
 	frame_done <= 1'b0;
@@ -180,7 +189,7 @@ always_ff @(posedge clk) begin
 					sph <= 3'd0;
 					if (sidx == 10'd587) begin
 						sidx       <= '0;
-						play_half  <= ~play_half;
+						play_half  <= play_half + 4'd1;
 						frame_done <= 1'b1;
 						done_half  <= play_half;
 					end
@@ -193,7 +202,7 @@ always_ff @(posedge clk) begin
 		l_t <= '0; r_t <= '0; l_p <= '0; r_p <= '0; acc <= '0;
 	end
 	if (reset) begin
-		acc <= '0; sidx <= '0; sph <= '0; play_half <= 1'b0; frame_done <= 1'b0; done_half <= 1'b0;
+		acc <= '0; sidx <= '0; sph <= '0; play_half <= '0; frame_done <= 1'b0; done_half <= '0;
 		l_t <= '0; r_t <= '0; l_p <= '0; r_p <= '0; frac16 <= '0; fr_ra <= '0;
 	end
 end

@@ -52,22 +52,37 @@ int main(int argc, char **argv) {
 		printf("keys: got");  for (int k : keys) printf(" %03X", k);
 		printf(", want"); for (int k : exp) printf(" %03X", k); printf("\n"); errors++;
 	}
-	// mouse: many small moves, some big ones, buttons
-	long tx = 0, ty = 0;
-	srand(1);
-	for (int i = 0; i < 3000; i++) {
-		int dx = (rand() % 41) - 20, dy = (rand() % 41) - 20;
-		if (i % 500 == 7) { dx = 900; dy = -1300; }
-		top->m_move = 1; top->m_dx = (uint16_t)dx; top->m_dy = (uint16_t)dy; tx += dx; ty += dy;
-		tick();
-		if (i == 1000) { top->m_btn_wr = 1; top->m_btn = 1; }
-		if (i == 2000) { top->m_btn_wr = 1; top->m_btn = 0; }
-		for (int k = 0; k < 37; k++) tick();
+	// mouse: many small moves, some big ones, buttons; at 1x without acceleration
+	// (unchanged), then at other speeds with it (the fraction carried: a model's sums)
+	static const int speed4[6] = {1, 2, 3, 4, 6, 8};
+	auto gain4 = [](int d, bool acc) { int a = d < 0 ? -d : d; return !acc || a <= 3 ? 4 : a <= 8 ? 6 : a <= 16 ? 8 : 12; };
+	auto floordiv16 = [](long v) { return v >= 0 ? v / 16 : -((-v + 15) / 16); };
+	int cases[][2] = {{3, 0}, {1, 1}, {5, 1}, {0, 0}};
+	for (auto &c : cases) {
+		top->m_speed = c[0]; top->m_accel = c[1];
+		top->reset = 1; tick(); tick(); top->reset = 0;   // the fraction kept from the last case
+		sx = sy = 0;
+		long tx = 0, ty = 0, ax = 0, ay = 0;
+		srand(1);
+		for (int i = 0; i < 3000; i++) {
+			int dx = (rand() % 41) - 20, dy = (rand() % 41) - 20;
+			if (i % 500 == 7) { dx = 900; dy = -1300; }
+			top->m_move = 1; top->m_dx = (uint16_t)dx; top->m_dy = (uint16_t)dy;
+			ax += (long)dx * speed4[c[0]] * gain4(dx, c[1]);
+			ay += (long)dy * speed4[c[0]] * gain4(dy, c[1]);
+			long wx = floordiv16(ax), wy = floordiv16(ay);
+			tx += wx; ty += wy; ax -= wx * 16; ay -= wy * 16;
+			tick();
+			if (i == 1000) { top->m_btn_wr = 1; top->m_btn = 1; }
+			if (i == 2000) { top->m_btn_wr = 1; top->m_btn = 0; }
+			for (int k = 0; k < 37; k++) tick();
+		}
+		top->m_btn_wr = 1; top->m_btn = 2; tick();
+		for (int i = 0; i < 4000; i++) tick();
+		if (sx != tx || sy != ty) { printf("motion (speed %d, accel %d): sent %ld,%ld, given %ld,%ld\n", c[0], c[1], sx, sy, tx, ty); errors++; }
+		if (last_btn != 2) { printf("buttons: %d\n", last_btn); errors++; }
+		top->m_btn_wr = 1; top->m_btn = 0; tick(); for (int i = 0; i < 400; i++) tick();
 	}
-	top->m_btn_wr = 1; top->m_btn = 2; tick();
-	for (int i = 0; i < 400; i++) tick();
-	if (sx != tx || sy != ty) { printf("motion: sent %ld,%ld, given %ld,%ld\n", sx, sy, tx, ty); errors++; }
-	if (last_btn != 2) { printf("buttons: %d\n", last_btn); errors++; }
 	printf("%s: %d error(s), %zu keys\n", errors ? "FAIL" : "PASS", errors, keys.size());
 	return errors ? 1 : 0;
 }

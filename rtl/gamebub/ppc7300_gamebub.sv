@@ -154,7 +154,7 @@ module ppc7300_gamebub #(
 	wire [191:0] cc_params;
 	wire  [95:0] cc_results;
 	wire        buf_en, buf_we;
-	wire [11:0] buf_addr;
+	wire [14:0] buf_addr;
 	wire [31:0] buf_wdata, buf_rdata, dbg_cd;
 	wire  [7:0] host_ram_mb;
 	wire  [2:0] host_mon_id;
@@ -169,6 +169,8 @@ module ppc7300_gamebub #(
 	wire [12:0] nv_ld_addr;
 	wire  [7:0] nv_ld_data, nv_ld_q;
 	wire        hid_move, hid_btn_wr, hid_key_wr;
+	wire  [2:0] mouse_speed;
+	wire        mouse_accel;
 	wire [31:0] hid_motion;
 	wire  [2:0] hid_btn;
 	wire  [8:0] hid_key;
@@ -203,7 +205,7 @@ module ppc7300_gamebub #(
 		.nv_we        (nvh_we),
 		.nv_addr      (nvh_addr),
 		.nv_wdata     (nvh_wdata),
-		.nv_rdata     (nvh_rdata),
+		.nv_rdata     (NV_TRACE ? trc_h_rdata : nvh_rdata),
 		.mount_req    (mount_req),
 		.host_le      (host_le),
 		.core_reset   (core_reset),
@@ -213,6 +215,8 @@ module ppc7300_gamebub #(
 		.act_insert   (act_insert),
 		.ram_mb       (host_ram_mb),
 		.mon_id       (host_mon_id),
+		.mouse_speed  (mouse_speed),
+		.mouse_accel  (mouse_accel),
 		.hid_move     (hid_move),
 		.hid_motion   (hid_motion),
 		.hid_btn_wr   (hid_btn_wr),
@@ -302,9 +306,14 @@ module ppc7300_gamebub #(
 	end
 	wire cpu_reset = cpu_reset_s[2];
 
-	// the 13-inch RGB's AppleSense codes (MacPPC7300.sv's monitor 1): 640 x 480
-	localparam [2:0] MON_STD = 3'd6;
-	localparam [5:0] MON_EXT = 6'h2B;
+	// a VGA monitor's AppleSense codes (dingusppc's displayid.cpp, "VGA-SVGA"): Mac OS
+	// then picks 640 x 480 at 60 Hz, 25.2 MHz dots (bench: --monitor 1, 31.5 kHz, 60.0 Hz).
+	// The 13-inch RGB's (6, 2B: 66.7 Hz, 30.24 MHz dots) came faster than gb_fb's SRAM
+	// writer is made for (a word every 8 clocks at most: VGA's), and its picture
+	// flickered; VGA's 60 Hz is also the panel's. (Monitors can offer VGA's larger
+	// modes, 800 x 600 and up, which this picture does not show.)
+	localparam [2:0] MON_STD = 3'd7;
+	localparam [5:0] MON_EXT = 6'h17;
 
 	// the clock: seconds since 1904 from the build's time (the host gives
 	// the core no wall-clock time), counted in the memory clock and taken
@@ -327,7 +336,17 @@ module ppc7300_gamebub #(
 	// ---------------------------------------------------------------------
 	// The NVRAM on the SD card (files.json file 1): loaded at each start
 	// before the CPU goes, read back by the host at the core's exit
+	//
+	// NV_TRACE (a debug build): the file gets the CPU's last 1,024 retired
+	// instructions instead, frozen 24 after the first DSI (the first one
+	// retired in FFF003xx), and the NVRAM is not loaded (zeros). Each record
+	// is two words: {pc[31:2], a data access since the last, a register
+	// written}, then the register's value if any (a load's: the data read),
+	// else the access's physical address (a store's), else 0. The ring's oldest record follows the 24
+	// after the DSI.
 	// ---------------------------------------------------------------------
+	localparam bit NV_TRACE = 1'b0;
+	wire [31:0] trc_h_rdata;
 	gb_nvram nvram (
 		.clk        (clk_mem),
 		.core_reset (core_reset),
@@ -348,8 +367,10 @@ module ppc7300_gamebub #(
 	// pointer")
 	// ---------------------------------------------------------------------
 	wire [15:0] joystick_0, ball_stick;
-	gb_pad pad (
+	gb_pad #(.DPAD_POINTER(1'b1)) pad (
 		.clk      (clk_mem),
+		.speed    (mouse_speed),
+		.accel    (mouse_accel),
 		.b_a      (input_buttons_a),     .b_b     (input_buttons_b),
 		.b_x      (input_buttons_x),     .b_y     (input_buttons_y),
 		.b_up     (input_buttons_up),    .b_down  (input_buttons_down),
@@ -371,6 +392,8 @@ module ppc7300_gamebub #(
 		.clk      (clk_mem),
 		.reset    (reset),
 		.m_move   (hid_move),
+		.m_speed  (mouse_speed),
+		.m_accel  (mouse_accel),
 		.m_dx     (hid_motion[15:0]),
 		.m_dy     (hid_motion[31:16]),
 		.m_btn_wr (hid_btn_wr),
@@ -407,7 +430,7 @@ module ppc7300_gamebub #(
 		.IC_IDXW(7), .DC_IDXW(7), .BTB_BITS(9), .ITT_BITS(9)
 	) system (
 		.clk(clk_cpu), .cpu_fast(1'b0), .reset(cpu_reset), .cpu_in_reset(cpu_held), .power_wake,
-		.reset_pc(32'hFFF00100), .ram_mb(ram_mb_c[1]), .rom_at(ROM_AT), .boot_memtest(1'b0), .l2_on(1'b0),
+		.reset_pc(32'hFFF00100), .ram_mb(ram_mb_c[1]), .rom_at(ROM_AT), .boot_memtest(MEMTEST), .l2_on(1'b0),
 
 		.clk_b(clk_mem), .reset_b(cpu_reset_m),
 		.b_req, .b_we, .b_line, .b_addr, .b_be, .b_wdata, .b_ack, .b_rdata,
@@ -419,7 +442,7 @@ module ppc7300_gamebub #(
 		.snd_left, .snd_right,
 		.adc_mode(2'd0), .adc_convst(), .adc_sck(), .adc_sdi(), .adc_sdo(1'b0),
 
-		.nv_ld_we, .nv_ld_re, .nv_ld_addr, .nv_ld_data,
+		.nv_ld_we(nv_ld_we & ~NV_TRACE), .nv_ld_re, .nv_ld_addr, .nv_ld_data,
 		.nv_ld_rack, .nv_ld_q, .nv_wr_cpu,
 		.mon_std(MON_STD), .mon_ext(MON_EXT),
 		.ps2_key, .ps2_mouse, .joy,
@@ -442,12 +465,12 @@ module ppc7300_gamebub #(
 		.vid_ce(mac_ce), .vid_r(mac_r), .vid_g(mac_g), .vid_b(mac_b),
 		.vid_hs(mac_hs), .vid_vs(mac_vs), .vid_hblank(mac_hblank), .vid_vblank(mac_vblank),
 
-		.dbg_status(), .dbg_passes(), .dbg_errors(), .dbg_first(),
-		.trace_valid(), .trace_last(), .trace_pc(), .trace_insn(),
+		.dbg_status(mt_status), .dbg_passes(mt_passes), .dbg_errors(mt_errors), .dbg_first(mt_first),
+		.trace_valid(dbg_tv), .trace_last(dbg_last), .trace_pc(dbg_pc), .trace_insn(),
 		.trace_reg2_we(), .trace_reg2_idx(), .trace_reg2_val(), .trace_fold(), .trace_fold_insn(),
-		.trace_reg_we(), .trace_reg_idx(), .trace_reg_val(),
-		.trace_cr(), .trace_xer(), .trace_lr(), .trace_ctr(), .trace_fpscr(), .trace_msr(),
-		.trace_dreq(), .trace_dwe(), .trace_dkind(), .trace_daddr(), .trace_dbe(), .trace_dwdata(),
+		.trace_reg_we(dbg_rwe), .trace_reg_idx(dbg_ridx), .trace_reg_val(dbg_rval),
+		.trace_cr(), .trace_xer(), .trace_lr(), .trace_ctr(), .trace_fpscr(), .trace_msr(dbg_msr),
+		.trace_dreq(dbg_dreq), .trace_dwe(dbg_dwe), .trace_dkind(), .trace_daddr(dbg_daddr), .trace_dbe(), .trace_dwdata(dbg_dwdata),
 		.perf_cnt()
 	);
 
@@ -534,6 +557,165 @@ module ppc7300_gamebub #(
 	// core's own frames
 	// ---------------------------------------------------------------------
 	wire px_de = mac_ce && !mac_hblank && !mac_vblank;
+
+	// ---- the debug strip (DEBUG_STRIP): six rows of 32 blocks over the picture's top,
+	// green a 1, red a 0, highest bit on the left (rows 2-5 latched at the first DSI,
+	// all 0 until then):
+	//   lines 0-15   the CPU's last retired instruction's address
+	//   lines 16-31  the instruction retired before the first DSI (FFF003xx)
+	//   lines 32-47  the last data address the CPU asked for before it
+	//   lines 48-63  the DSI vector's SPRG3 (the kernel's table)
+	//   lines 64-79  the handler address the vector loaded from that table
+	//   lines 80-95  31 the CPU held in reset, 30 the SDRAM ready, 29 the NVRAM loading,
+	//                28 the core held (host), 27 the ROM loaded, 26 the machine's reset,
+	//                25 a block blinking every 64 of the Mac's frames (the picture's
+	//                frames reach the panel); the rest 0
+	localparam bit DEBUG_STRIP = 1'b0;
+	// MEMTEST: the machine boots its memory test (MacPPC7300_bootrom) in place of the
+	// ROM, and the strip shows its debug registers instead:
+	//   lines 0-15   status (1: writing, 2: reading; EE000vvv: exception vvv taken)
+	//   lines 16-31  passes done   32-47 errors   48-63 the first error's address
+	//   lines 64-79  the value read there   80-95 the value expected
+	//   lines 96-111 the upload's checksum: its bytes as big-endian words (byte k of a
+	//                word at bits 31-8k), summed   112-127 the bytes uploaded
+	//   lines 128-143 flags
+	localparam bit MEMTEST = 1'b0;
+	wire [31:0] mt_status, mt_passes, mt_errors, mt_first, dbg_dwdata;
+	wire        dbg_dwe;
+	// the test's stores of the bad word (F9000010) and the expected one (F9000014)
+	reg  [31:0] mt_got = 32'd0, mt_exp = 32'd0;
+	always @(posedge clk_cpu)
+		if (dbg_dreq && dbg_dwe) begin
+			if ({dbg_daddr, 2'b00} == 32'hF900_0010) mt_got <= dbg_dwdata;
+			if ({dbg_daddr, 2'b00} == 32'hF900_0014) mt_exp <= dbg_dwdata;
+		end
+	reg  [31:0] up_sum = 32'd0, up_cnt = 32'd0;
+	always @(posedge clk_mem)
+		if (up_wr) begin
+			up_sum <= up_sum + ({24'd0, up_data} << (5'd24 - {up_addr[1:0], 3'b000}));
+			up_cnt <= up_cnt + 32'd1;
+		end
+	reg  [31:0] mt_m [6][2];
+	always @(posedge clk_mem) begin
+		mt_m[0][0] <= mt_status; mt_m[1][0] <= mt_passes; mt_m[2][0] <= mt_errors;
+		mt_m[3][0] <= mt_first;  mt_m[4][0] <= mt_got;    mt_m[5][0] <= mt_exp;
+		for (int i = 0; i < 6; i++) mt_m[i][1] <= mt_m[i][0];
+	end
+	wire [31:0] dbg_pc, dbg_msr;
+	wire        dbg_tv;
+	// in the CPU's clock, at the first DSI (the first instruction retired in FFF003xx):
+	//   dsi_prev  the last instruction retired before it
+	//   dsi_dadr  the last data address the CPU asked for before it
+	//   dsi_sprg  what the vector's mfsprg3 r1 (FFF00314) read: the kernel's table
+	//   dsi_hnd   what its lwz r1 (FFF00318) loaded from the table: the handler blrl goes to
+	wire        dbg_last, dbg_rwe, dbg_dreq;
+	wire [6:0]  dbg_ridx;
+	wire [63:0] dbg_rval;
+	wire [31:2] dbg_daddr;
+	reg  [31:0] dsi_prev = 32'd0, dsi_dadr = 32'd0, dsi_sprg = 32'd0, dsi_hnd = 32'd0;
+	reg  [31:0] r_prev = 32'd0, r_dadr = 32'd0, r_val = 32'd0;
+	reg         dsi_seen = 1'b0, dsi_done = 1'b0;
+	wire [31:0] cur_val = (dbg_tv && dbg_rwe && dbg_ridx < 7'd32) ? dbg_rval[31:0] : r_val;
+	always @(posedge clk_cpu) begin
+		if (dbg_tv && dbg_rwe && dbg_ridx < 7'd32) r_val <= dbg_rval[31:0];
+		if (dbg_dreq && !dsi_seen) r_dadr <= {dbg_daddr, 2'b00};
+		if (dbg_tv && dbg_last) begin
+			if (!dsi_seen && dbg_pc[31:8] == 24'hFFF003) begin
+				dsi_seen <= 1'b1;
+				dsi_prev <= r_prev;
+				dsi_dadr <= r_dadr;
+			end
+			if (dsi_seen && !dsi_done) begin
+				if (dbg_pc == 32'hFFF00314) dsi_sprg <= cur_val;
+				if (dbg_pc == 32'hFFF00318) dsi_hnd  <= cur_val;
+				if (dbg_pc == 32'hFFF00320) dsi_done <= 1'b1;
+			end
+			r_prev <= dbg_pc;
+		end
+	end
+	// NV_TRACE's recorder (see the NVRAM above)
+	(* ram_style = "block" *) reg [31:0] trc_a [0:1023];   // {pc[31:2], data, register}
+	(* ram_style = "block" *) reg [31:0] trc_b [0:1023];   // the address or the value
+	reg  [9:0]  trc_wp = 10'd0;
+	reg  [4:0]  trc_after = 5'd0;
+	reg         trc_dsi = 1'b0, trc_stop = 1'b0;
+	reg         trc_d = 1'b0, trc_r = 1'b0;
+	reg  [31:0] trc_dadr = 32'd0, trc_rval = 32'd0;
+	wire        trc_rnow = dbg_tv && dbg_rwe && dbg_ridx < 7'd32;
+	always @(posedge clk_cpu) begin
+		if (!trc_stop) begin
+			if (dbg_dreq) begin trc_d <= 1'b1; trc_dadr <= {dbg_daddr, 2'b00}; end
+			if (trc_rnow) begin trc_r <= 1'b1; trc_rval <= dbg_rval[31:0]; end
+			if (dbg_tv && dbg_last) begin
+				trc_a[trc_wp] <= {dbg_pc[31:2], trc_d | dbg_dreq, trc_r | trc_rnow};
+				trc_b[trc_wp] <= trc_rnow ? dbg_rval[31:0] : trc_r ? trc_rval :
+				                 dbg_dreq ? {dbg_daddr, 2'b00} : trc_d ? trc_dadr : 32'd0;
+				trc_wp <= trc_wp + 10'd1;
+				trc_d  <= 1'b0;
+				trc_r  <= 1'b0;
+				if (!trc_dsi && dbg_pc[31:8] == 24'hFFF003) trc_dsi <= 1'b1;
+				if (trc_dsi) begin
+					trc_after <= trc_after + 5'd1;
+					if (trc_after == 5'd23) trc_stop <= 1'b1;
+				end
+			end
+		end
+	end
+	// the host's side: word k of the file is record k/2's word k%2, a clock after the address
+	reg  [31:0] trc_qa, trc_qb;
+	reg         trc_sel;
+	always @(posedge clk_mem) begin
+		trc_qa  <= trc_a[nvh_addr[10:1]];
+		trc_qb  <= trc_b[nvh_addr[10:1]];
+		trc_sel <= nvh_addr[0];
+	end
+	assign trc_h_rdata = trc_sel ? trc_qb : trc_qa;
+
+	reg  [31:0] dsi_prev_m [2], dsi_dadr_m [2], dsi_sprg_m [2], dsi_hnd_m [2];
+	always @(posedge clk_mem) begin
+		dsi_prev_m[0] <= dsi_prev; dsi_prev_m[1] <= dsi_prev_m[0];
+		dsi_dadr_m[0] <= dsi_dadr; dsi_dadr_m[1] <= dsi_dadr_m[0];
+		dsi_sprg_m[0] <= dsi_sprg; dsi_sprg_m[1] <= dsi_sprg_m[0];
+		dsi_hnd_m[0]  <= dsi_hnd;  dsi_hnd_m[1]  <= dsi_hnd_m[0];
+	end
+	reg  [31:0] pc_m [2];
+	reg  [9:0]  sx = 10'd0, sy = 10'd0;
+	reg         s_hb = 1'b0, s_vb = 1'b0;
+	reg  [7:0]  mac_frames = 8'd0;
+	reg  [4:0]  cx = 5'd0;           // the pixel within its block (0-19)
+	reg  [5:0]  dbg_blk = 6'd0;         // the block (32 and on: past the strip)
+	always @(posedge clk_mem) begin
+		pc_m[0] <= dbg_pc;
+		pc_m[1] <= pc_m[0];
+		s_hb <= mac_hblank;
+		s_vb <= mac_vblank;
+		if (mac_vblank && !s_vb) mac_frames <= mac_frames + 8'd1;
+		if (mac_vblank) begin sx <= 10'd0; sy <= 10'd0; cx <= 5'd0; dbg_blk <= 6'd0; end
+		else if (mac_hblank) begin
+			if (!s_hb) begin sx <= 10'd0; sy <= sy + 10'd1; end
+			cx   <= 5'd0;
+			dbg_blk <= 6'd0;
+		end
+		else if (px_de) begin
+			sx <= sx + 10'd1;
+			if (cx == 5'd19) begin
+				cx <= 5'd0;
+				if (!dbg_blk[5]) dbg_blk <= dbg_blk + 6'd1;
+			end
+			else cx <= cx + 5'd1;
+		end
+	end
+	wire [31:0] dbg_flags = {cpu_held, sdram_ready, nv_hold, core_reset, rom_loaded, cpu_reset_m, mac_frames[6], trc_stop, 24'd0};
+	wire [4:0]  dbg_cell  = 5'd31 - dbg_blk[4:0];
+	wire        dbg_edge  = cx < 5'd2;
+	wire        dbg_bit_r = (sy < 10'd16) ? pc_m[1][dbg_cell] : (sy < 10'd32) ? dsi_prev_m[1][dbg_cell] :
+	                        (sy < 10'd48) ? dsi_dadr_m[1][dbg_cell] : (sy < 10'd64) ? dsi_sprg_m[1][dbg_cell] :
+	                        (sy < 10'd80) ? dsi_hnd_m[1][dbg_cell] : dbg_flags[dbg_cell];
+	wire        dbg_bit_t = (sy < 10'd96) ? mt_m[sy[6:4]][1][dbg_cell] : (sy < 10'd112) ? up_sum[dbg_cell] :
+	                        (sy < 10'd128) ? up_cnt[dbg_cell] : dbg_flags[dbg_cell];
+	wire        dbg_bit   = MEMTEST ? dbg_bit_t : dbg_bit_r;
+	wire [23:0] px_out    = (DEBUG_STRIP && sy < (MEMTEST ? 10'd144 : 10'd96) && !dbg_blk[5]) ?
+	                        (dbg_edge ? 24'h000000 : dbg_bit ? 24'h00E000 : 24'hE00000) : {mac_r, mac_g, mac_b};
 	assign video_dataEnable = px_de;
 	assign video_hblank     = mac_hblank;
 	assign video_vblank     = mac_vblank;
@@ -546,7 +728,7 @@ module ppc7300_gamebub #(
 		.clk            (clk_mem),
 		.reset          (reset),
 		.px_de          (px_de),
-		.px_rgb         ({mac_r, mac_g, mac_b}),
+		.px_rgb         (px_out),
 		.px_hblank      (mac_hblank),
 		.px_vblank      (mac_vblank),
 		.wr_frame       (video_frames_write),

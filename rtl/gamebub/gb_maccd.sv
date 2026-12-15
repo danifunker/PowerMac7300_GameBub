@@ -37,18 +37,30 @@
 // image is looked at again each time the Pippin is started (mount_req), and
 // slot 4's img_mounted is pulsed with its size (0: no disc).
 //
+// THE MOUNT'S TIMING. The images are looked at MOUNT_DELAY after mount_req,
+// and the hard disk's FileGetSize, if it fails, is asked again HD_TRIES times
+// HD_RETRY apart. On the board the hard disk (asked first, in the clock the
+// core started) was never presented while the CD, asked two answers later,
+// was: the firmware is not yet answering a file command as the core starts
+// (the Mac LC port asks only after its ROM's fix-up). An image not selected
+// costs the retries' time once, at the start.
+//
 // FILE BYTES. FileRead (HostV0 core->host commands, through gb_host's
-// registers at 0xF000_1000) puts up to 8 KiB from any offset into the cache,
-// which gb_host maps at 0x2000_0000. The cache holds one run of the file;
-// a request inside it is served from it, so a stream of reads (data or
-// audio) costs one FileRead per 8 KiB.
+// registers at 0xF000_1000) puts up to 32 KiB from any offset into a way of
+// the cache, which gb_host maps at 0x2000_0000: way 0 holds one run of the
+// hard disk, way 1 one run of the CD's files or the floppy's. A request
+// inside a way's run is served from it, so a stream of reads (data or audio)
+// costs one FileRead per 32 KiB. Each switch between the files costs the
+// MCU a close, an open and a seek (its FAT layer walks the hard disk's
+// cluster chain from the start: read-write files have no fast seek), so
+// the runs are long and the disk and the CD do not share one.
 //
 // THE HARD DISK (the Power Macintosh 7300 port, 2026-12-13): slot 0 (SCSI
 // ID 0) is files.json's file 4, read and written on demand, as the Mac LC
 // port's gb_blockdev does it. A read is a 512-byte block through the same
 // cache (it holds one run of one file: the disk's or the CD's); a write's
 // block goes into a sector buffer of its own (gb_host maps it at
-// 0x2000_2000) and to the card with FileWrite before the next request is
+// 0x2001_0000) and to the card with FileWrite before the next request is
 // looked at, so a later read always sees it; the cache is dropped if it
 // holds the disk. FileFlush follows once the disks have been quiet for
 // FLUSH_IDLE clocks. File offsets are 41 bits (2 TB). The disk is looked at
@@ -69,8 +81,11 @@
 `default_nettype none
 
 module gb_maccd #(
-	parameter integer BUF_AW = 11,            // the cache: 2^BUF_AW words (8 KiB)
-	parameter integer FLUSH_IDLE = 25_000_000 // the disk quiet this long (0.25 s at 100 MHz): FileFlush
+	parameter integer BUF_AW = 14,            // the cache: 2^BUF_AW words (64 KiB), two ways of half
+	parameter integer FLUSH_IDLE = 25_000_000, // the disk quiet this long (0.25 s at 100 MHz): FileFlush
+	parameter integer MOUNT_DELAY = 50_000_000, // mount_req to the first FileGetSize (0.5 s)
+	parameter integer HD_RETRY = 25_000_000,  // between the hard disk's FileGetSizes (0.25 s)
+	parameter integer HD_TRIES = 4            // ... at most this many
 )(
 	input  wire        clk,
 	input  wire        reset,
@@ -120,9 +135,14 @@ module gb_maccd #(
 	localparam [15:0] OP_FILE_WRITE    = 16'h0403;
 	localparam [15:0] OP_FILE_FLUSH    = 16'h0404;
 	localparam [31:0] FILE_CD = 32'd0, FILE_CUE = 32'd5, FILE_BIN = 32'd6, FILE_HD = 32'd4, FILE_FD = 32'd2;
+	// The cache's two ways, each a run of one file: way 0 the hard disk's, way 1 the
+	// CD's files (its image, the .bin, the .cue) and the floppy's. Apart, a disk
+	// read and the CD's audio do not throw each other's bytes out (each would have
+	// been a round trip to the MCU: the music stuttered while the Mac loaded).
 	localparam [31:0] BUF_HOST    = 32'h2000_0000;
+	localparam [31:0] WAY_BYTES   = 32'd4 << (BUF_AW - 1);
 	localparam [31:0] WBUF_HOST   = BUF_HOST + (32'd4 << BUF_AW);   // the sector buffer
-	localparam [31:0] CACHE_BYTES = 32'd4 << BUF_AW;
+	localparam [31:0] CACHE_BYTES = WAY_BYTES;                      // a fill: one way
 	localparam [31:0] CUE_MAX     = 32'd65536;          // a longer .cue is not one
 	// track modes (gb_cue.sv)
 	localparam [2:0] M_AUDIO = 3'd0, M1_2352 = 3'd1, M1_2048 = 3'd2,
@@ -406,7 +426,7 @@ module gb_maccd #(
 		S_BIN_SZ = 7'd23, S_RAW = 7'd24, S_RAW_GOT = 7'd25, S_RAW_W = 7'd26, S_RAW_W2 = 7'd27,
 		S_RAW_W3 = 7'd28, S_RAW_SET = 7'd29, S_DIV_INIT = 7'd30, S_DIV = 7'd31, S_DIV_FIN = 7'd32,
 		S_HA0 = 7'd33, S_HA = 7'd34, S_MOUNT = 7'd35, S_CUE_GAP = 7'd77, F_AOFF = 7'd78,
-		H_GS_DONE = 7'd79, S_WB = 7'd80, S_FL_DONE = 7'd81, F_GS_DONE = 7'd82,
+		H_GS_DONE = 7'd79, S_WB = 7'd80, S_FL_DONE = 7'd81, F_GS_DONE = 7'd82, H_WAIT = 7'd83,
 		// data and zeros
 		D_GO = 7'd36, D_W0 = 7'd37, D_W1 = 7'd38, D_W2 = 7'd39, D_B = 7'd40,
 		// audio frames
@@ -427,6 +447,8 @@ module gb_maccd #(
 	reg         is_write;
 	reg  [31:0] lba;
 	reg         mount_pending = 1'b0;
+	reg  [25:0] mount_wait = 26'd0;      // the mount's delay, then a retry's
+	reg  [2:0]  hd_try = 3'd0;           // the hard disk's FileGetSizes asked
 	reg  [3:0]  wait_cnt;
 	reg  [15:0] cnt_rd, cnt_cmd;
 	reg  [7:0]  cnt_err;
@@ -441,20 +463,21 @@ module gb_maccd #(
 		st        <= S_CC_ISSUE;
 	endtask
 
-	// ---- the cache's run ----
-	reg         cache_valid;
-	reg  [2:0]  cache_file;           // the file it holds
-	reg  [40:0] cache_off;            // the file offset of its first byte
-	reg  [13:0] cache_len;            // its bytes
+	// ---- the cache's runs, a way each ----
+	reg  [1:0]  cache_valid;
+	reg  [2:0]  cache_file [2];       // the file it holds
+	reg  [40:0] cache_off [2];        // the file offset of its first byte
+	reg  [15:0] cache_len [2];        // its bytes
 	reg  [2:0]  q_file;               // a request: these bytes of this file
 	reg  [40:0] q_off;
 	reg  [13:0] q_need;
 	reg         dz;                   // the request is answered with zeros
 	reg  [BUF_AW-1:0] wbase;          // the request's first word in the cache
-	reg  [13:0] avail;                // ... and the bytes the cache has from there
+	reg  [15:0] avail;                // ... and the bytes the cache has from there
+	wire        q_way     = q_file != FILE_HD[2:0];
 	wire [41:0] q_end     = {1'b0, q_off} + {28'd0, q_need};
-	wire [41:0] cache_end = {1'b0, cache_off} + {28'd0, cache_len};
-	wire        cache_hit = cache_valid && cache_file == q_file && q_off >= cache_off && q_end <= cache_end;
+	wire [41:0] cache_end = {1'b0, cache_off[q_way]} + {26'd0, cache_len[q_way]};
+	wire        cache_hit = cache_valid[q_way] && cache_file[q_way] == q_file && q_off >= cache_off[q_way] && q_end <= cache_end;
 	wire [40:0] q_size    = (q_file == FILE_HD[2:0]) ? hd_size : (q_file == FILE_FD[2:0]) ? fd_size : {9'd0, cd_f0_size};
 	wire [40:0] f_left    = q_size - q_off;
 	wire [31:0] fetch_len = ((f_left > {9'd0, CACHE_BYTES}) ? CACHE_BYTES : f_left[31:0]) & ~32'd3;
@@ -848,8 +871,7 @@ module gb_maccd #(
 			cue_eof       <= 1'b0;
 			cue_raw_v     <= 1'b0;
 			cue_fin_v     <= 1'b0;
-			cache_valid   <= 1'b0;
-			cache_file    <= 3'd0;
+			cache_valid   <= 2'b00;
 			hd_ok         <= 1'b0;
 			hd_size       <= 41'd0;
 			dirty         <= 1'b0;
@@ -884,13 +906,18 @@ module gb_maccd #(
 			cue_raw_v   <= 1'b0;
 			cue_fin_v   <= 1'b0;
 			msf_go      <= 1'b0;
-			if (mount_req) mount_pending <= 1'b1;
+			if (mount_wait != 26'd0) mount_wait <= mount_wait - 26'd1;
+			if (mount_req) begin
+				mount_pending <= 1'b1;
+				mount_wait    <= 26'(MOUNT_DELAY);
+			end
 
 			case (st)
 			S_IDLE: begin
-				if (mount_pending) begin
+				if (mount_pending && mount_wait == 26'd0 && !mount_req) begin
 					mount_pending <= 1'b0;
-					cache_valid   <= 1'b0;
+					hd_try        <= 3'd1;
+					cache_valid   <= 2'b00;
 					cd_ok         <= 1'b0;
 					has_audio     <= 1'b0;
 					cue_clr       <= 1'b1;
@@ -991,16 +1018,17 @@ module gb_maccd #(
 					dz <= 1'b1;
 					st <= q_ret;
 				end else begin
-					cache_valid <= 1'b0;
-					issue(OP_FILE_READ, {29'd0, q_file}, BUF_HOST, q_off[31:0], {23'd0, q_off[40:32]}, fetch_len, S_FETCHED);
+					cache_valid[q_way] <= 1'b0;
+					issue(OP_FILE_READ, {29'd0, q_file}, q_way ? BUF_HOST + WAY_BYTES : BUF_HOST,
+					      q_off[31:0], {23'd0, q_off[40:32]}, fetch_len, S_FETCHED);
 				end
 			end
 			S_FETCHED: begin
 				if (cc_ok && cc_r1 != 32'd0) begin
-					cache_valid <= 1'b1;
-					cache_file  <= q_file;
-					cache_off   <= q_off;
-					cache_len   <= (cc_r1 > CACHE_BYTES) ? CACHE_BYTES[13:0] : cc_r1[13:0];
+					cache_valid[q_way] <= 1'b1;
+					cache_file[q_way]  <= q_file;
+					cache_off[q_way]   <= q_off;
+					cache_len[q_way]   <= (cc_r1 > CACHE_BYTES) ? CACHE_BYTES[15:0] : cc_r1[15:0];
 					st          <= S_BASE;
 				end else begin
 					cnt_err <= cnt_err + 8'd1;
@@ -1009,8 +1037,8 @@ module gb_maccd #(
 				end
 			end
 			S_BASE: begin
-				wbase <= BUF_AW'((q_off - cache_off) >> 2);
-				avail <= 14'(cache_end - {1'b0, q_off});
+				wbase <= {q_way, (BUF_AW-1)'((q_off - cache_off[q_way]) >> 2)};
+				avail <= 16'(cache_end - {1'b0, q_off});
 				st    <= q_ret;
 			end
 
@@ -1024,7 +1052,7 @@ module gb_maccd #(
 					q  <= 32'd0;
 					st <= D_B;
 				end else begin
-					b_addr <= wbase + wi[BUF_AW-1:0];
+					b_addr <= wbase + BUF_AW'(wi);
 					st     <= D_W1;
 				end
 			end
@@ -1104,7 +1132,7 @@ module gb_maccd #(
 					q  <= 32'd0;
 					st <= F_MUL;
 				end else begin
-					b_addr <= wbase + wi[BUF_AW-1:0];
+					b_addr <= wbase + BUF_AW'(wi);
 					st     <= F_W1;
 				end
 			end
@@ -1462,17 +1490,18 @@ module gb_maccd #(
 			end
 			S_CUE_RD: begin
 				cw <= '0;
+				cache_valid[1] <= 1'b0;            // the cue's bytes go into the CD's way
 				if (cue_size - cue_off >= 32'd4) begin
 					// whole words only: the host may not deliver a last partial word
 					cue_len <= ((cue_size - cue_off) > CACHE_BYTES) ? CACHE_BYTES : ((cue_size - cue_off) & ~32'd3);
 					cue_b0  <= 2'd0;
-					issue(OP_FILE_READ, FILE_CUE, BUF_HOST, cue_off, 0,
+					issue(OP_FILE_READ, FILE_CUE, BUF_HOST + WAY_BYTES, cue_off, 0,
 					      ((cue_size - cue_off) > CACHE_BYTES) ? CACHE_BYTES : ((cue_size - cue_off) & ~32'd3), S_CUE_GOT);
 				end else if (cue_size != cue_off) begin
 					// the last 1..3 bytes: read the file's last whole word
 					cue_len <= 32'd4;
 					cue_b0  <= 2'd0 - cue_size[1:0];
-					issue(OP_FILE_READ, FILE_CUE, BUF_HOST, cue_size - 32'd4, 0, 4, S_CUE_GOT);
+					issue(OP_FILE_READ, FILE_CUE, BUF_HOST + WAY_BYTES, cue_size - 32'd4, 0, 4, S_CUE_GOT);
 				end else
 					st <= S_CUE_END;
 			end
@@ -1486,7 +1515,7 @@ module gb_maccd #(
 				end
 			end
 			S_CUE_W: begin
-				b_addr <= cw;
+				b_addr <= {1'b1, cw[BUF_AW-2:0]};
 				st     <= S_CUE_W2;
 			end
 			S_CUE_W2: st <= S_CUE_W3;
@@ -1536,8 +1565,9 @@ module gb_maccd #(
 				raw_sync  <= 1'b0;
 				raw_modeb <= 8'd0;
 				cw        <= '0;
+				cache_valid[1] <= 1'b0;
 				if (cd_f0_size >= 32'd16)
-					issue(OP_FILE_READ, FILE_CD, BUF_HOST, 0, 0, 16, S_RAW_GOT);
+					issue(OP_FILE_READ, FILE_CD, BUF_HOST + WAY_BYTES, 0, 0, 16, S_RAW_GOT);
 				else
 					st <= S_RAW_SET;
 			end
@@ -1546,7 +1576,7 @@ module gb_maccd #(
 				st       <= S_RAW_W;
 			end
 			S_RAW_W: begin
-				b_addr <= cw;
+				b_addr <= {1'b1, cw[BUF_AW-2:0]};
 				st     <= S_RAW_W2;
 			end
 			S_RAW_W2: st <= S_RAW_W3;
@@ -1603,9 +1633,16 @@ module gb_maccd #(
 					img_mounted[0] <= 1'b1;
 					img_size       <= {23'd0, cc_r2[8:0], cc_r1[31:9], 9'd0};
 					img_readonly   <= 1'b0;
-				end
-				issue(OP_FILE_GET_SIZE, FILE_FD, 0, 0, 0, 0, F_GS_DONE);
+					issue(OP_FILE_GET_SIZE, FILE_FD, 0, 0, 0, 0, F_GS_DONE);
+				end else if (hd_try < 3'(HD_TRIES)) begin
+					// not answered yet (or none selected): asked again in a while
+					hd_try     <= hd_try + 3'd1;
+					mount_wait <= 26'(HD_RETRY);
+					st         <= H_WAIT;
+				end else
+					issue(OP_FILE_GET_SIZE, FILE_FD, 0, 0, 0, 0, F_GS_DONE);
 			end
+			H_WAIT: if (mount_wait == 26'd0) issue(OP_FILE_GET_SIZE, FILE_HD, 0, 0, 0, 0, H_GS_DONE);
 			F_GS_DONE: begin
 				fd_ok          <= 1'b0;
 				if (cc_ok && cc_r2 == 32'd0 && cc_r1 != 32'd0 && cc_r1 <= 32'd2_097_152) begin
@@ -1618,7 +1655,7 @@ module gb_maccd #(
 				issue(OP_FILE_GET_SIZE, FILE_CD, 0, 0, 0, 0, S_GS_DONE);
 			end
 			S_WB: begin
-				if (cache_file == FILE_HD[2:0]) cache_valid <= 1'b0;
+				cache_valid[0] <= 1'b0;            // the hard disk's way
 				dirty <= 1'b1;
 				issue(OP_FILE_WRITE, FILE_HD, WBUF_HOST, {lba[22:0], 9'd0}, {23'd0, lba[31:23]}, 32'd512, S_FL_DONE);
 			end

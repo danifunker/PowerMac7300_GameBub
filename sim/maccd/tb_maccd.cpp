@@ -105,8 +105,10 @@ static uint32_t wb_i, wb_off, wb_len;
 static uint32_t cp[6];
 static std::vector<uint32_t> hq;     // words to write into the cache
 static size_t hq_i;
+static uint32_t hq_base;             // the FileRead's first word in the buffer
 static uint32_t res[3];
 static int n_reads = 0;
+static int hd_fail = 0;              // the hard disk's next FileGetSizes refused (a firmware not yet ready)
 
 static const std::vector<uint8_t> *file_of(uint32_t id)
 {
@@ -128,12 +130,14 @@ static void host_step()
 			const std::vector<uint8_t> *f = file_of(cp[1]);
 			hq.clear(); hq_i = 0;
 			res[0] = res[1] = res[2] = 0;
-			if (!f) res[0] = 2;                             // no such file
+			if (op == 0x0400 && cp[1] == 4 && hd_fail > 0) { hd_fail--; res[0] = 2; }   // not ready yet
+			else if (!f) res[0] = 2;                        // no such file
 			else if (op == 0x0400) { res[1] = (uint32_t)f->size(); }
 			else if (op == 0x0402) {
 				uint64_t off = cp[3] | ((uint64_t)cp[4] << 32);
 				uint32_t len = cp[5];
-				if (cp[2] != 0x20000000) { printf("FileRead to %08x\n", cp[2]); errors++; }
+				if (cp[2] != 0x20000000 && cp[2] != 0x20008000) { printf("FileRead to %08x\n", cp[2]); errors++; }
+				hq_base = (cp[2] - 0x20000000) / 4;
 				uint32_t n = off >= f->size() ? 0 : (uint32_t)std::min<uint64_t>(len, f->size() - off);
 				for (uint32_t i = 0; i < n; i += 4) {
 					uint8_t b[4] = {0, 0, 0, 0};
@@ -145,8 +149,8 @@ static void host_step()
 				res[1] = n;
 				n_reads++;
 			} else if (op == 0x0403) {
-				// FileWrite: the words from the sector buffer (0x2000_2000), then into the file
-				if (cp[2] != 0x20002000) { printf("FileWrite from %08x\n", cp[2]); errors++; }
+				// FileWrite: the words from the sector buffer (0x2001_0000), then into the file
+				if (cp[2] != 0x20010000) { printf("FileWrite from %08x\n", cp[2]); errors++; }
 				wb_off = cp[3]; wb_len = cp[5]; wb_i = 0;
 				if (cp[4] != 0 || wb_len != 512) { printf("FileWrite of %u at %08x%08x\n", wb_len, cp[4], cp[3]); errors++; }
 				res[1] = wb_len;
@@ -169,7 +173,7 @@ static void host_step()
 			for (int k = 0; k < 4; k++) if (wb_off + i + k < hd.size()) hd[wb_off + i + k] = b[k];
 		}
 		if (wb_i < wb_len / 4) {
-			top->buf_en = 1; top->buf_we = 0; top->buf_addr = 2048 + wb_i;
+			top->buf_en = 1; top->buf_we = 0; top->buf_addr = 16384 + wb_i;
 			wb_i++;
 		} else {
 			hq.clear(); hq_i = 0;
@@ -180,7 +184,7 @@ static void host_step()
 	case H_WRITE:
 		if (hq_i < hq.size()) {
 			top->buf_en = 1; top->buf_we = 1;
-			top->buf_addr = (uint32_t)hq_i; top->buf_wdata = hq[hq_i];
+			top->buf_addr = hq_base + (uint32_t)hq_i; top->buf_wdata = hq[hq_i];
 			hq_i++;
 		} else {
 			top->cc_results[0] = res[0]; top->cc_results[1] = res[1]; top->cc_results[2] = res[2];
@@ -442,6 +446,7 @@ int main(int argc, char **argv)
 		hd.resize(3000 * 512 + 100);          // a size that is not whole blocks: the last part is not the disk's
 		for (size_t i = 0; i < hd.size(); i++) hd[i] = (uint8_t)(rnd() >> 3);
 		std::vector<uint8_t> want = hd;
+		hd_fail = 2;                          // its first two FileGetSizes refused: asked again
 		top->mount_req = 1; tick(); top->mount_req = 0;
 		uint64_t t1 = cyc;
 		bool hd_mounted = false;

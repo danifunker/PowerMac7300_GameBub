@@ -14,15 +14,27 @@
 // again until both are up. L and R go straight through; while both are held,
 // only Diamond is pressed.
 //
+// The 7300 (DPAD_POINTER): the D-pad is always the trackball (the machine has
+// no controller here, and its D-pad bits would be a stick at full deflection:
+// 12 counts each ADB poll, far too fast), at the speed and with the
+// acceleration of the settings (live): acceleration off, 1, 2, 4, 5, 7 or 10
+// counts a poll for 1/4x to 2x at once; on, 1 count a poll at first, a count
+// more every 84 ms (2^(RAMP_SH+3) clocks), up to twice those (2, 4, 8, 10,
+// 12, 12): a tap moves a pixel or two, a long hold crosses the screen. (The stick's size for c
+// counts: 24 + 8c + 4, MacPPC7300_adb taking (size - 24) / 8 past its dead zone.)
+//
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ============================================================================
 `default_nettype none
 
 module gb_pad #(
 	parameter int unsigned HOLD_CLKS = 6_000_000,   // 60 ms at 100 MHz
-	parameter int unsigned RAMP_SH   = 20           // the trackball's speed steps every 2^20 clocks (10.5 ms)
+	parameter int unsigned RAMP_SH   = 20,          // the trackball's speed steps every 2^20 clocks (10.5 ms; DPAD_POINTER 8x that)
+	parameter bit          DPAD_POINTER = 1'b0      // the D-pad always the trackball, at the settings' speed
 )(
 	input  wire        clk,
+	input  wire  [2:0] speed,                       // DPAD_POINTER: 0-5, 1/4x to 2x
+	input  wire        accel,                       // DPAD_POINTER: ramp up from slow
 	input  wire        b_a, b_b, b_x, b_y, b_up, b_down, b_left, b_right,
 	input  wire        b_l, b_r, b_start, b_select,
 	output reg  [15:0] joystick = 16'd0,  // {3'd0, Square, Diamond, Circle, R, L, Yellow, Blue, Red, Green, up, down, left, right}
@@ -83,17 +95,36 @@ module gb_pad #(
 		default: cs <= C_IDLE;
 		endcase
 	end
-	// ---- the trackball's speed: 40 (2 counts a report) rising to 127 (12) ----
+	// ---- the trackball's speed: 40 (2 counts a report) rising to 127 (12); with
+	// DPAD_POINTER from 36 (1) to the speed's top, or at the top at once ----
+	wire        ball = ball_mode | DPAD_POINTER;
 	wire        dir_any = b_up | b_down | b_left | b_right;
-	reg  [RAMP_SH-1:0] rdiv = '0;
+	function [6:0] top_of(input [2:0] s);
+		case (s)
+			3'd0: top_of = 7'd36;  3'd1: top_of = 7'd44;  3'd2: top_of = 7'd60;
+			3'd4: top_of = 7'd84;  3'd5: top_of = 7'd108; default: top_of = 7'd68;
+		endcase
+	endfunction
+	function [6:0] acc_top_of(input [2:0] s);        // twice top_of's counts, 12 at most
+		case (s)
+			3'd0: acc_top_of = 7'd44;  3'd1: acc_top_of = 7'd60;  3'd2: acc_top_of = 7'd92;
+			3'd4: acc_top_of = 7'd124; 3'd5: acc_top_of = 7'd124; default: acc_top_of = 7'd108;
+		endcase
+	endfunction
+	wire [6:0]  mag_top  = !DPAD_POINTER ? 7'd126 : accel ? acc_top_of(speed) : top_of(speed);
+	wire [6:0]  mag_base = !DPAD_POINTER ? 7'd40 : accel ? 7'd36 : mag_top;
+	wire [6:0]  mag_step = DPAD_POINTER ? 7'd8 : 7'd2;   // a whole count, or a quarter
+	reg  [RAMP_SH+2:0] rdiv = '0;
+	wire        rtick = DPAD_POINTER ? (rdiv == '1) : (rdiv[RAMP_SH-1:0] == '1);
 	reg  [6:0]  mag = 7'd40;
 	always @(posedge clk) begin
-		if (!ball_mode || !dir_any) begin
+		if (!ball || !dir_any) begin
 			rdiv <= '0;
-			mag  <= 7'd40;
+			mag  <= mag_base;
 		end else begin
 			rdiv <= rdiv + 1'd1;
-			if (rdiv == '1 && mag < 7'd126) mag <= mag + 7'd2;
+			if (mag > mag_top) mag <= mag_top;           // the settings changed while held
+			else if (rtick) mag <= ({1'b0, mag} + {1'b0, mag_step} <= {1'b0, mag_top}) ? mag + mag_step : mag_top;
 		end
 	end
 	wire [7:0] pos = {1'b0, mag};
@@ -113,13 +144,13 @@ module gb_pad #(
 			b_x,                        // 6  Blue
 			b_b,                        // 5  Red
 			b_a,                        // 4  Green
-			b_up    & ~ball_mode,       // 3
-			b_down  & ~ball_mode,       // 2
-			b_left  & ~ball_mode,       // 1
-			b_right & ~ball_mode        // 0
+			b_up    & ~ball,            // 3
+			b_down  & ~ball,            // 2
+			b_left  & ~ball,            // 1
+			b_right & ~ball             // 0
 		};
-		stick[7:0]  <= !ball_mode ? 8'd0 : b_right ? pos : b_left ? neg : 8'd0;   // X: right +
-		stick[15:8] <= !ball_mode ? 8'd0 : b_down  ? pos : b_up   ? neg : 8'd0;   // Y: down +
+		stick[7:0]  <= !ball ? 8'd0 : b_right ? pos : b_left ? neg : 8'd0;   // X: right +
+		stick[15:8] <= !ball ? 8'd0 : b_down  ? pos : b_up   ? neg : 8'd0;   // Y: down +
 	end
 
 endmodule

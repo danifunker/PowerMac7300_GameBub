@@ -63,6 +63,14 @@ typedef VDSPPC603 Top;
 #ifdef WITH_REF
 #include "dingus_ref.h"
 #endif
+#ifdef GBVID
+// the Game Bub's VRAM path (gbvid_top: gb_vram_port and gb_sdram) on the SDRAM chip model
+// of sim/vram, in a namespace of its own (its globals are generic names)
+#include <cstdarg>
+namespace sdm {
+#include "../vram/sdram_chip.h"
+}
+#endif
 #ifdef PPC7300_MACHINE
 #include "cdhost.h"                // (outside the namespace below: Main's CD code links to it)
 #endif
@@ -361,7 +369,7 @@ void usage() {
 		"                   (\"> \"); repeat for more lines\n"
 		"  --serial-log FILE  write what the machine sends on the modem port\n"
 		"  --serial-stop    end the run at the prompt after the last line typed\n"
-		"  --monitor 13|16|12|17|21|20  the monitor's sense code: Apple's 13-inch (640 x 480,\n"
+		"  --monitor 13|16|12|17|21|20|1  the monitor's sense code (1: VGA): Apple's 13-inch (640 x 480,\n"
 		"                   the default, the Game Bub's), 16-, 12-, 17-, 21- or 20-inch\n"
 		"  --frame-at N --frame-out FILE   after N instructions, write the next whole\n"
 		"                   frame of the Control video's picture (PNG if FILE ends in .png,\n"
@@ -816,7 +824,7 @@ int main(int argc, char** argv) {
 	}
 	if (opt.module_mb != 32 && opt.module_mb != 64 && opt.module_mb != 128) { usage(); return 2; }
 	if (opt.monitor != 13 && opt.monitor != 16 && opt.monitor != 12 && opt.monitor != 17 && opt.monitor != 21
-	    && opt.monitor != 20) { usage(); return 2; }
+	    && opt.monitor != 20 && opt.monitor != 1) { usage(); return 2; }
 	SDRAM_SIZE = opt.module_mb << 20;
 	ROM_SDRAM  = SDRAM_SIZE - ROM_SIZE;
 	if (opt.ram_mb < 1 || (opt.ram_mb << 20) > ROM_SDRAM) {
@@ -1092,6 +1100,18 @@ int main(int argc, char** argv) {
 		std::printf("\n");
 	};
 
+#ifdef GBCD
+	struct {
+		int hs = 0;
+		uint32_t cp[6] = {}, res[3] = {}, base = 0, wb_i = 0, wb_len = 0;
+		uint64_t wb_off = 0, clocks = 0;
+		std::vector<uint32_t> hq; size_t hq_i = 0;
+		std::vector<uint8_t> wbuf;
+		bool mount = false, done = false, buf_en = false, buf_we = false;
+		uint32_t buf_addr = 0, buf_wdata = 0;
+		unsigned reads = 0, writes = 0;
+	} gh;
+#endif
 	auto drive = [&]() {
 		dut->ps2_mouse = ps2_mouse;
 		dut->ps2_key = 0;
@@ -1110,16 +1130,20 @@ int main(int argc, char** argv) {
 		dut->b_ack = mm.ack;
 		for (int i = 0; i < 8; i++) dut->b_rdata[i] = mm.rdata[i];
 		// the monitor's AppleSense codes (MacPPC7300.sv's list)
-		dut->mon_std = opt.monitor == 16 ? 7 : opt.monitor == 12 ? 2 : opt.monitor == 21 ? 0 : 6;
+		// (--monitor 1: VGA, displayid.cpp's "VGA-SVGA", the Game Bub's: 640 x 480 at 60 Hz)
+		dut->mon_std = opt.monitor == 16 ? 7 : opt.monitor == 12 ? 2 : opt.monitor == 21 ? 0 : opt.monitor == 1 ? 7 : 6;
 		dut->mon_ext = opt.monitor == 16 ? 0x2D : opt.monitor == 12 ? 0x21 : opt.monitor == 17 ? 0x0B
-		             : opt.monitor == 21 ? 0x00 : opt.monitor == 20 ? 0x23 : 0x2B;
+		             : opt.monitor == 21 ? 0x00 : opt.monitor == 20 ? 0x23 : opt.monitor == 1 ? 0x17 : 0x2B;
 		dut->adc_mode = 0;           // no sound input
 		dut->adc_sdo = 0;
 		dut->clock_ok = opt.clock_secs != 0;
 		dut->clock_secs = opt.clock_secs;
+#ifndef GBVID
 		dut->ddr_busy = ddr.busy;
 		dut->ddr_dout_ready = ddr.ready;
 		dut->ddr_dout = ddr.dout;
+#endif
+#ifndef GBCD
 		dut->img_mounted = sd.mounted;
 		dut->img_size = sd.img_size;
 		dut->img_readonly = 0;
@@ -1127,10 +1151,100 @@ int main(int argc, char** argv) {
 		dut->sd_buff_addr = sd.buff_addr;
 		dut->sd_buff_dout = sd.buff_dout;
 		dut->sd_buff_wr = sd.buff_wr;
+#else
+		dut->gbcd_host_le = 1;
+		dut->gbcd_mount_req = gh.mount;
+		dut->gbcd_cc_done = gh.done;
+		dut->gbcd_cc_error = 0;
+		for (int i = 0; i < 3; i++) dut->gbcd_cc_results[i] = gh.res[i];
+		dut->gbcd_buf_en = gh.buf_en;
+		dut->gbcd_buf_we = gh.buf_we;
+		dut->gbcd_buf_addr = gh.buf_addr;
+		dut->gbcd_buf_wdata = gh.buf_wdata;
+#endif
 	};
 
+#ifdef GBCD
+	// The Game Bub's firmware as gb_maccd sees it (sim/maccd/tb_maccd.cpp's model): the
+	// command core's FileGetSize/FileRead/FileWrite/FileFlush on the images (file 4 the
+	// hard disk, --disk0; the others not selected), the host's buffer a word a clock.
+	auto gbcd_edge = [&]() {
+		gh.clocks++;
+		gh.mount = gh.clocks == 64;        // the core starts: gb_host's mount_req
+		gh.buf_en = gh.buf_we = false;
+		if (dut->gbcd_cc_load)
+			for (int i = 0; i < 6; i++) gh.cp[i] = dut->gbcd_cc_params[i];
+		switch (gh.hs) {
+		case 0:
+			if (dut->gbcd_cc_request) {
+				uint32_t op = gh.cp[0] & 0xFFFF, id = gh.cp[1];
+				Disk *f = (id == 4 && sd.disk[0].f) ? &sd.disk[0] : nullptr;
+				gh.hq.clear(); gh.hq_i = 0;
+				gh.res[0] = gh.res[1] = gh.res[2] = 0;
+				gh.base = (gh.cp[2] - 0x20000000u) / 4;
+				if (!f) gh.res[0] = 2;
+				else if (op == 0x0400) { gh.res[1] = (uint32_t)f->size; gh.res[2] = (uint32_t)(f->size >> 32); }
+				else if (op == 0x0402) {
+					uint64_t off = gh.cp[3] | ((uint64_t)gh.cp[4] << 32);
+					uint32_t len = gh.cp[5];
+					uint32_t n = off >= f->size ? 0 : (uint32_t)std::min<uint64_t>(len, f->size - off);
+					std::vector<uint8_t> b((n + 3) & ~3u, 0);
+					for (uint32_t i = 0; i < n; i += 512) {
+						uint8_t blk[512];
+						f->read((uint32_t)((off + i) / 512), blk);   // gb_maccd reads whole blocks
+						std::memcpy(&b[i], blk, std::min<uint32_t>(512, n - i));
+					}
+					for (uint32_t i = 0; i < n; i += 4)
+						gh.hq.push_back(b[i] | b[i + 1] << 8 | b[i + 2] << 16 | (uint32_t)b[i + 3] << 24);
+					gh.res[1] = n;
+					gh.reads++;
+					if (opt.disk_log) std::printf("gb host: FileRead file %u at %llX, %u of %u bytes, after %llu instructions\n",
+						id, (unsigned long long)off, n, len, (unsigned long long)retired);
+				} else if (op == 0x0403) {
+					gh.wb_off = gh.cp[3] | ((uint64_t)gh.cp[4] << 32); gh.wb_len = gh.cp[5]; gh.wb_i = 0;
+					gh.wbuf.assign(gh.wb_len, 0);
+					gh.res[1] = gh.wb_len;
+					gh.writes++;
+					gh.hs = 3;
+					break;
+				} else if (op == 0x0404) { }
+				else gh.res[0] = 1;
+				if (opt.disk_log && op != 0x0402) std::printf("gb host: op %04X file %u: status %u size %08X%08X\n",
+					op, id, gh.res[0], gh.res[2], gh.res[1]);
+				gh.hs = 1;
+			}
+			break;
+		case 3: // FileWrite: a word of the buffer a clock after its address
+			if (gh.wb_i > 0) {
+				uint32_t w = dut->gbcd_buf_rdata, i = (gh.wb_i - 1) * 4;
+				for (int k = 0; k < 4 && i + k < gh.wb_len; k++) gh.wbuf[i + k] = (uint8_t)(w >> (8 * k));
+			}
+			if (gh.wb_i < gh.wb_len / 4) {
+				gh.buf_en = true; gh.buf_addr = gh.base + gh.wb_i; gh.wb_i++;
+			} else {
+				for (uint32_t i = 0; i + 512 <= gh.wb_len; i += 512)
+					sd.disk[0].write((uint32_t)((gh.wb_off + i) / 512), &gh.wbuf[i]);
+				if (opt.disk_log) std::printf("gb host: FileWrite at %llX, %u bytes, after %llu instructions\n",
+					(unsigned long long)gh.wb_off, gh.wb_len, (unsigned long long)retired);
+				gh.hq.clear(); gh.hq_i = 0;
+				gh.hs = 1;
+			}
+			break;
+		case 1:
+			if (gh.hq_i < gh.hq.size()) {
+				gh.buf_en = gh.buf_we = true;
+				gh.buf_addr = gh.base + (uint32_t)gh.hq_i; gh.buf_wdata = gh.hq[gh.hq_i]; gh.hq_i++;
+			} else { gh.done = true; gh.hs = 2; }
+			break;
+		default:
+			if (!dut->gbcd_cc_request) { gh.done = false; gh.hs = 0; }
+			break;
+		}
+	};
+#endif
 	// hps_io's block interface, on a rising edge of the memory's clock
 	auto sd_edge = [&]() {
+#ifndef GBCD
 		sd.clocks++;
 		sd.mounted = 0;
 		sd.buff_wr = false;
@@ -1198,6 +1312,7 @@ int main(int argc, char** argv) {
 				sd.st = 0;
 				break;
 		}
+#endif
 	};
 
 	// the DDR3's recent traffic (for --vram-check's report), and how many
@@ -1220,7 +1335,32 @@ int main(int argc, char** argv) {
 
 	// the VRAM's DDR3, on a rising edge of the memory's clock: what the port
 	// shows in the coming cycle, from what the core drives in it
+#ifdef GBVID
+	sdm::Chip gb_chip(10.0);
+	long gb_sd = 0;
+#ifdef GBMEM
+	// the ROM where the board's upload puts it: chip 0's top 4 MB (the top's sd_map)
+	for (uint32_t b = 0; b + 1 < ROM_SIZE; b += 2) {
+		uint32_t off = 0x01C00000u + b;
+		uint32_t rank = off >> 26, col = ((off >> 25) & 1) << 9 | ((off >> 1) & 511);
+		uint32_t bank = (off >> 23) & 3, row = (off >> 10) & 8191;
+		gb_chip.mem[sdm::Chip::index(rank, bank, row, col)] = (uint16_t)(rom[b] << 8 | rom[b + 1]);
+	}
+#endif
+	bool gb_drives = false;
+	auto gb_sdram_edge = [&]() {
+		// the SDRAM's rising edge: the controller's clock inverted
+		bool drv; uint16_t dq;
+		if (dut->dq_oe && gb_drives) sdm::fail(gb_sd, "the controller and the chip both drive the bus");
+		gb_chip.edge(gb_sd, dut->SDRAM_nCS & 1, dut->SDRAM_nRAS, dut->SDRAM_nCAS, dut->SDRAM_nWE, dut->SDRAM_BA,
+		             dut->SDRAM_A, dut->SDRAM_DQMH << 1 | dut->SDRAM_DQML, dut->dq_oe, dut->dq_out, drv, dq);
+		gb_drives = drv;
+		dut->dq_in = dq;
+		gb_sd++;
+	};
+#endif
 	auto ddr_edge = [&]() {
+#ifndef GBVID
 		// a CPU read answered by the picture side in this cycle: its data
 		// against the DDR3's
 		if (opt.vram_check && dut->vram_ack && !dut->vram_we) {
@@ -1301,6 +1441,7 @@ int main(int argc, char** argv) {
 			ddr.wr_addr++;
 			ddr.wr_left--;
 		}
+#endif
 	};
 
 	// the picture: after --frame-at instructions, the next whole frame
@@ -1434,7 +1575,14 @@ int main(int argc, char** argv) {
 			} else {
 				dut->clk_b = !dut->clk_b;
 				dut->eval();
-				if (dut->clk_b) { mem_edge(); ddr_edge(); frame_edge(); sd_edge(); }
+				if (dut->clk_b) { mem_edge(); ddr_edge(); frame_edge(); sd_edge();
+#ifdef GBCD
+					gbcd_edge();
+#endif
+				}
+#ifdef GBVID
+				else { gb_sdram_edge(); dut->eval(); }
+#endif
 			}
 		}
 		cycles++;
@@ -2282,6 +2430,10 @@ int main(int argc, char** argv) {
 		     (opt.mem_fault >= 0 ? mt_errors > 0 : mt_errors == 0);
 	}
 	(void)mem_ok; (void)checked; (void)failed; (void)end_pc;
+#ifdef GBVID
+	std::printf("Game Bub VRAM path: %ld SDRAM clocks, %d protocol error(s) at the chip\n", gb_sd, sdm::errors);
+	if (sdm::errors) ok = false;
+#endif
 	std::printf("%s\n", ok ? "RESULT: PASS" : "RESULT: FAIL");
 	return ok ? 0 : 1;
 #else

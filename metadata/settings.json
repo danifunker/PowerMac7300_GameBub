@@ -26,6 +26,56 @@
 			]
 		},
 		{
+			"id": 3,
+			"label": "Mouse speed",
+			"address": "0x00000208",
+			"type": "list",
+			"default": "0x3",
+			"items": [
+				{
+					"label": "1/4x",
+					"value": "0x0"
+				},
+				{
+					"label": "1/2x",
+					"value": "0x1"
+				},
+				{
+					"label": "3/4x",
+					"value": "0x2"
+				},
+				{
+					"label": "1x",
+					"value": "0x3"
+				},
+				{
+					"label": "1.5x",
+					"value": "0x4"
+				},
+				{
+					"label": "2x",
+					"value": "0x5"
+				}
+			]
+		},
+		{
+			"id": 4,
+			"label": "Mouse acceleration",
+			"address": "0x0000020C",
+			"type": "list",
+			"default": "0x1",
+			"items": [
+				{
+					"label": "Off",
+					"value": "0x0"
+				},
+				{
+					"label": "On",
+					"value": "0x1"
+				}
+			]
+		},
+		{
 			"id": 2,
 			"label": "Restart Mac",
 			"address": "0x00000100",

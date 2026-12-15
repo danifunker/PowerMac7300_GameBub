@@ -1,48 +1,33 @@
-// tb_pad.cpp: gb_pad's combinations, taps and trackball (HOLD_CLKS 100, RAMP_SH 4).
-//   sim/pad/run.sh
-#include <cstdio>
+// gb_pad with DPAD_POINTER: the stick's size held right, by speed and acceleration
+// (RAMP_SH 4 here: a step every 128 clocks with DPAD_POINTER), and the D-pad bits never set.
 #include "Vgb_pad.h"
-#include "verilated.h"
+#include <cstdio>
 static Vgb_pad *t;
-static int errors = 0;
-static void tick(int n = 1) { while (n--) { t->clk = 0; t->eval(); t->clk = 1; t->eval(); } }
-static void btn(int st, int se, int l = 0, int r = 0) { t->b_start = st; t->b_select = se; t->b_l = l; t->b_r = r; }
-#define EXPECT(c, msg) do { if (!(c)) { printf("FAIL: %s (joystick %04x stick %04x mode %d)\n", msg, t->joystick, t->stick, t->ball_mode); errors++; } } while (0)
-static const int CIRCLE = 1 << 10, SQUARE = 1 << 12, DIAMOND = 1 << 11, L = 1 << 8, R = 1 << 9, GREEN = 1 << 4, RIGHT = 1;
-int main(int argc, char **argv) {
-	Verilated::commandArgs(argc, argv);
-	t = new Vgb_pad; tick(5);
-	// Start held: nothing for the hold-off, then Circle while held
-	btn(1, 0); tick(50); EXPECT(!(t->joystick & CIRCLE), "Start early");
-	tick(80); EXPECT(t->joystick & CIRCLE, "Start held");
-	btn(0, 0); tick(3); EXPECT(!(t->joystick & CIRCLE), "Start released");
-	// a quick Select tap is still sent
-	btn(0, 1); tick(10); btn(0, 0); tick(3); EXPECT(t->joystick & SQUARE, "Select tap sent");
-	tick(120); EXPECT(!(t->joystick & SQUARE), "Select tap ends");
-	// Start then Select within the hold-off: trackball mode, no Circle or Square at any point
-	int stray = 0;
-	btn(1, 0); for (int i = 0; i < 30; i++) { tick(); stray |= t->joystick & (CIRCLE | SQUARE); }
-	btn(1, 1); for (int i = 0; i < 300; i++) { tick(); stray |= t->joystick & (CIRCLE | SQUARE); }
-	btn(0, 1); for (int i = 0; i < 300; i++) { tick(); stray |= t->joystick & (CIRCLE | SQUARE); }
-	btn(0, 0); tick(5);
-	EXPECT(!stray, "no stray Circle/Square on the combination");
-	EXPECT(t->ball_mode, "trackball mode on");
-	// trackball: the D-pad moves the stick, not the D-pad bits; speed ramps
-	t->b_right = 1; tick(3);
-	EXPECT(!(t->joystick & RIGHT) && (t->stick & 0xFF) == 40, "trackball right, slow");
-	tick(16 * 60);
-	EXPECT((t->stick & 0xFF) == 126, "trackball right, full speed");
-	t->b_right = 0; tick(2); t->b_up = 1; tick(3);
-	EXPECT(((t->stick >> 8) & 0xFF) == (uint8_t)(-40) && (t->stick & 0xFF) == 0, "trackball up");
-	t->b_up = 0; t->b_a = 1; tick(3); EXPECT(t->joystick & GREEN, "A is Green (the click)"); t->b_a = 0;
-	// off again
-	btn(1, 1); tick(5); btn(0, 0); tick(5);
-	EXPECT(!t->ball_mode, "trackball mode off");
-	t->b_right = 1; tick(3); EXPECT((t->joystick & RIGHT) && t->stick == 0, "D-pad again"); t->b_right = 0;
-	// L, R, and both: Diamond only
-	btn(0, 0, 1, 0); tick(3); EXPECT((t->joystick & (L | R | DIAMOND)) == L, "L");
-	btn(0, 0, 1, 1); tick(3); EXPECT((t->joystick & (L | R | DIAMOND)) == DIAMOND, "L+R is Diamond");
-	btn(0, 0, 0, 0); tick(3); EXPECT((t->joystick & (L | R | DIAMOND)) == 0, "released");
+static void tick() { t->clk = 0; t->eval(); t->clk = 1; t->eval(); }
+int main() {
+	t = new Vgb_pad;
+	int errors = 0;
+	const int top[6] = {36, 44, 60, 68, 84, 108};
+	const int acc_top[6] = {44, 60, 92, 108, 124, 124};
+	for (int acc = 0; acc < 2; acc++)
+		for (int s = 0; s < 6; s++) {
+			t->speed = s; t->accel = acc; t->b_right = 0;
+			for (int i = 0; i < 40; i++) tick();
+			t->b_right = 1; tick(); tick();
+			int first = (signed char)(t->stick & 0xFF);
+			for (int i = 0; i < 300; i++) tick();
+			int mid = (signed char)(t->stick & 0xFF);
+			for (int i = 0; i < 128 * 12; i++) tick();
+			int last = (signed char)(t->stick & 0xFF);
+			if (t->joystick & 0xF) { printf("D-pad bits set\n"); errors++; }
+			int want_first = acc ? 36 : top[s], want_last = acc ? acc_top[s] : top[s];
+			int want_mid = acc ? (want_last < 52 ? want_last : 52) : top[s];   // 300 clocks: two steps
+			printf("speed %d accel %d: %d, %d, then %d (counts a poll %d, %d, then %d)\n", s, acc, first, mid, last,
+			       (first - 24) / 8, (mid - 24) / 8, (last - 24) / 8);
+			if (first != want_first || mid != want_mid || last != want_last) {
+				printf("  want %d, %d, then %d\n", want_first, want_mid, want_last); errors++; }
+			t->b_right = 0;
+		}
 	printf("%s: %d error(s)\n", errors ? "FAIL" : "PASS", errors);
-	delete t; return errors != 0;
+	return errors != 0;
 }

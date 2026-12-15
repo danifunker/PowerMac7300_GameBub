@@ -157,11 +157,13 @@ end
 // ---- the block transfers --------------------------------------------------------------------
 logic        c_btog;                    // the CPU's side: a request (a toggle)
 logic        c_bwe, c_bhalf, c_baud, c_bfr;
+logic [3:0]  c_bfs;                     // Game Bub: an audio frame's slot in the ring
 logic [2:0]  c_bslot;
 logic [31:0] c_blba;
 logic [2:0]  h_btog_s;
 logic        h_bseen = 1'b0, h_bdone = 1'b0, h_acked;
 logic        h_half, h_aud, h_fr;
+logic [3:0]  h_fs;
 logic [2:0]  h_slot;
 always_ff @(posedge clk_h) begin
 	h_btog_s <= {h_btog_s[1:0], c_btog};
@@ -172,6 +174,7 @@ always_ff @(posedge clk_h) begin
 		h_half     <= c_bhalf;
 		h_aud      <= c_baud;
 		h_fr       <= c_bfr;
+		h_fs       <= c_bfs;
 		sd_lba     <= c_blba;
 		sd_blk_cnt <= c_bfr ? 6'd4 : 6'd0;
 		sd_rd      <= c_bwe ? 6'd0 : 6'd1 << c_bslot;
@@ -191,9 +194,9 @@ end
 // ---- the buffers --------------------------------------------------------------------------------
 logic [7:0]  rbuf [1024];               // the card's blocks for the target
 logic [7:0]  wbuf [1024];               // the target's blocks for the card
-logic [7:0]  frb  [4704];               // the CD's two audio frames
+logic [7:0]  frb  [16*2352];            // the CD's audio frames: a ring of 16 (Game Bub)
 wire         h_mine = sd_ack[h_slot];
-wire  [12:0] h_fa   = (h_half ? 13'd2352 : 13'd0) + {1'b0, sd_buff_addr[11:0]};
+wire  [15:0] h_fa   = 16'(h_fs) * 16'd2352 + {4'd0, sd_buff_addr[11:0]};
 logic [31:0] h_cap_hdr;                 // the audio's transfers: bytes 0-3, 4, 12, 2352-2357
 logic [7:0]  h_cap_ver, h_cap_flags, h_pad_ast;
 logic        h_pad_have;
@@ -260,6 +263,7 @@ logic [2:0]  t_slot;
 logic [31:0] t_lba;
 logic        ch_busy, ch_aud;
 logic        a_req, a_frame, a_half, a_done;
+logic [3:0]  a_slot;
 logic [31:0] a_lba;
 
 // ---- the buffers, the CPU's ports -----------------------------------------------------------------
@@ -268,7 +272,7 @@ logic [7:0]  rb_q;
 logic        wb_we;
 logic [9:0]  wb_a;
 logic [7:0]  wb_d;
-logic [12:0] fr_ra;
+logic [15:0] fr_ra;
 logic [7:0]  fr_q;
 always_ff @(posedge clk) begin
 	rb_q <= rbuf[rb_a];
@@ -675,17 +679,18 @@ always_ff @(posedge clk) begin
 		end
 	end
 	else if (blk_idle) begin
-		if (t_rq) begin
+		// Game Bub: the audio first (import_ppc7300.py, patch_scsidisk_audio_first)
+		if (a_req && !a_done) begin
+			c_bwe   <= 1'b0;   c_bslot <= 3'd4;   c_bhalf <= a_half; c_blba <= a_lba;
+			c_baud  <= 1'b1;   c_bfr   <= a_frame;   c_bfs <= a_slot;
+			c_btog  <= ~c_btog;
+			ch_aud  <= 1'b1;   ch_busy <= 1'b1;
+		end
+		else if (t_rq) begin
 			c_bwe   <= t_we;   c_bslot <= t_slot; c_bhalf <= t_half; c_blba <= t_lba;
 			c_baud  <= 1'b0;   c_bfr   <= 1'b0;
 			c_btog  <= ~c_btog;
 			ch_aud  <= 1'b0;   ch_busy <= 1'b1;
-		end
-		else if (a_req && !a_done) begin
-			c_bwe   <= 1'b0;   c_bslot <= 3'd4;   c_bhalf <= a_half; c_blba <= a_lba;
-			c_baud  <= 1'b1;   c_bfr   <= a_frame;
-			c_btog  <= ~c_btog;
-			ch_aud  <= 1'b1;   ch_busy <= 1'b1;
 		end
 	end
 
@@ -1243,6 +1248,7 @@ initial begin
 	c_bhalf = 1'b0;
 	c_baud  = 1'b0;
 	c_bfr   = 1'b0;
+	c_bfs   = 4'd0;
 	c_blba  = 32'd0;
 	t_rq    = 1'b0;
 	ch_busy = 1'b0;
@@ -1254,7 +1260,7 @@ end
 MacPPC7300_cdaudio #(.CLK_HZ(CLK_HZ), .CLK_HZ_FAST(CLK_HZ_FAST)) cdaudio (
 	.clk, .cpu_fast, .reset, .bus_rst(b_rst),
 	.mounted(cd_disc && cd_ok), .mount_ev(cd_mev), .fwd_ev(a_fwd_ev), .stop_ev(a_stop_ev),
-	.a_req, .a_lba, .a_frame, .a_half, .a_done,
+	.a_req, .a_lba, .a_frame, .a_half, .a_slot, .a_done,
 	.cap_hdr(h_cap_hdr), .cap_ver(h_cap_ver), .cap_flags(h_cap_flags),
 	.pad_ast(h_pad_ast), .pad_have(h_pad_have), .pad_gen(h_pad_gen),
 	.fr_ra, .fr_q,

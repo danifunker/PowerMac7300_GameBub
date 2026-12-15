@@ -29,6 +29,13 @@
 // toggle; motion is added up between reports (one at most every GAP), each
 // report up to 255 counts an axis, the rest kept for the next.
 //
+// The mouse's motion is scaled first (settings, taking effect at once): each
+// USB report's counts an axis times speed (1/4, 1/2, 3/4, 1, 3/2 or 2) times,
+// with acceleration on, a gain by the report's size on that axis (1 up to 3
+// counts, 3/2 up to 8, 2 up to 16, 3 beyond), in sixteenths, the fraction
+// kept for the next report (slow motion is not lost). USB mice count far
+// finer than ADB's; Mac OS applies its own curve to what arrives.
+//
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ============================================================================
 `default_nettype none
@@ -47,6 +54,8 @@ module gb_hid #(
 	input  wire  [2:0] m_btn,
 	input  wire        k_wr,                    // 0x1038 written
 	input  wire  [8:0] k_event,                 // {pressed, usage}
+	input  wire  [2:0] m_speed,                 // 0-5: 1/4, 1/2, 3/4, 1, 3/2, 2
+	input  wire        m_accel,                 // the gain curve on
 
 	output reg  [10:0] ps2_key = 11'd0,
 	output reg  [24:0] ps2_mouse = 25'd0
@@ -138,6 +147,34 @@ module gb_hid #(
 
 	reg [20:0] gap = 21'd0;
 
+	// ---- the motion scaled: a report's counts x speed x gain, in sixteenths ----
+	function [3:0] speed4(input [2:0] s);           // speed in quarters
+		case (s)
+			3'd0: speed4 = 4'd1;  3'd1: speed4 = 4'd2;  3'd2: speed4 = 4'd3;
+			3'd4: speed4 = 4'd6;  3'd5: speed4 = 4'd8;  default: speed4 = 4'd4;
+		endcase
+	endfunction
+	function [3:0] gain4(input signed [15:0] d, input acc);   // gain in quarters
+		reg [15:0] a;
+		a = d[15] ? -d : d;
+		gain4 = !acc ? 4'd4 : (a <= 16'd3) ? 4'd4 : (a <= 16'd8) ? 4'd6 : (a <= 16'd16) ? 4'd8 : 4'd12;
+	endfunction
+	reg               mv1 = 1'b0;                  // stage 1: the product
+	reg  signed [23:0] px1, py1;
+	reg  signed [23:0] rx = 24'sd0, ry = 24'sd0;   // the fractions kept (0-15)
+	wire signed [23:0] ax = rx + px1, ay = ry + py1;
+	wire signed [17:0] dxs = 18'(ax >>> 4), dys = 18'(ay >>> 4);
+	// (the factors as 8-bit values: their product, up to 96, kept whole)
+	wire [7:0] kx = {4'd0, speed4(m_speed)} * {4'd0, gain4(m_dx, m_accel)};
+	wire [7:0] ky = {4'd0, speed4(m_speed)} * {4'd0, gain4(m_dy, m_accel)};
+	always @(posedge clk) begin
+		mv1 <= m_move;
+		px1 <= $signed(m_dx) * $signed({1'b0, kx});
+		py1 <= $signed(m_dy) * $signed({1'b0, ky});
+		if (reset) begin rx <= 24'sd0; ry <= 24'sd0; end
+		else if (mv1) begin rx <= {20'd0, ax[3:0]}; ry <= {20'd0, ay[3:0]}; end
+	end
+
 	always @(posedge clk) begin
 		if (reset) begin
 			kq_w     <= 5'd0;
@@ -169,11 +206,11 @@ module gb_hid #(
 
 			// motion added after the report's own part has come off
 			if (gap == 21'd0 && kq_r == kq_w && (sx != 18'sd0 || sy != 18'sd0 || btn != btn_sent)) begin
-				sx <= sx - {{9{cx[8]}}, cx} + (m_move ? {{2{m_dx[15]}}, m_dx} : 18'sd0);
-				sy <= sy - {{9{cy[8]}}, cy} + (m_move ? {{2{m_dy[15]}}, m_dy} : 18'sd0);
-			end else if (m_move) begin
-				sx <= sx + {{2{m_dx[15]}}, m_dx};
-				sy <= sy + {{2{m_dy[15]}}, m_dy};
+				sx <= sx - {{9{cx[8]}}, cx} + (mv1 ? dxs : 18'sd0);
+				sy <= sy - {{9{cy[8]}}, cy} + (mv1 ? dys : 18'sd0);
+			end else if (mv1) begin
+				sx <= sx + dxs;
+				sy <= sy + dys;
 			end
 		end
 	end

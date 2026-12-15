@@ -28,7 +28,8 @@
 			],
 			"user_selected": true,
 			"optional": true,
-			"on_demand": true
+			"on_demand": true,
+			"max_transfer_speed": 15000
 		},
 		{
 			"id": 2,
@@ -42,7 +43,8 @@
 			"user_selected": true,
 			"optional": true,
 			"read_only": true,
-			"on_demand": true
+			"on_demand": true,
+			"max_transfer_speed": 15000
 		},
 		{
 			"id": 0,
@@ -56,7 +58,8 @@
 			"user_selected": true,
 			"optional": true,
 			"read_only": true,
-			"on_demand": true
+			"on_demand": true,
+			"max_transfer_speed": 15000
 		},
 		{
 			"id": 5,
@@ -67,7 +70,8 @@
 			"dependent_on_0": true,
 			"optional": true,
 			"read_only": true,
-			"on_demand": true
+			"on_demand": true,
+			"max_transfer_speed": 15000
 		},
 		{
 			"id": 6,
@@ -78,7 +82,8 @@
 			"dependent_on_0": true,
 			"optional": true,
 			"read_only": true,
-			"on_demand": true
+			"on_demand": true,
+			"max_transfer_speed": 15000
 		}
 	]
 }

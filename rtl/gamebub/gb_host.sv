@@ -17,8 +17,9 @@
 //                             wheel (kept, not used)
 //   0x1000_0000 + n           the boot ROM's byte n (files.json: 4 MB), into
 //                             SDRAM chip 0's top 4 MB (rom_at)
-//   0x2000_0000..0x2000_1FFF  gb_maccd's cache (2048 words): FileRead's data
-//   0x2000_2000..0x2000_21FF  gb_maccd's sector buffer (128 words): FileWrite's
+//   0x2000_0000..0x2000_FFFF  gb_maccd's cache (16384 words, two ways of 32 KB: the hard
+//                             disk's, the CD's): FileRead's data
+//   0x2001_0000..0x2001_01FF  gb_maccd's sector buffer (128 words): FileWrite's
 //   0x3000_0000..0x3000_1FFF  the NVRAM's copy (gb_nvram, file 1): loaded at start,
 //                             read back at the core's exit (8 KB)
 //   0xF000_0000..0xF000_001C  host->core command opcode, parameters, results
@@ -73,7 +74,7 @@ module gb_host #(
 	// ---- gb_maccd's cache, host port ----
 	output wire        buf_en,
 	output wire        buf_we,
-	output wire [11:0] buf_addr,
+	output wire [14:0] buf_addr,
 	output wire [31:0] buf_wdata,
 	input  wire [31:0] buf_rdata,
 
@@ -94,6 +95,8 @@ module gb_host #(
 	output reg         act_insert = 1'b0,// a toggle: put the last disc back
 	output wire  [7:0] ram_mb,           // 5, 13 or 21
 	output wire  [2:0] mon_id,           // the console's video switch: NTSC 5, VGA 6, PAL 3
+	output wire  [2:0] mouse_speed,      // the dock mouse's speed: 0-5 = 1/4, 1/2, 3/4, 1, 3/2, 2
+	output wire        mouse_accel,      // and its acceleration curve on
 
 	// ---- a dock keyboard and mouse (gb_hid): one clock per write ----
 	output reg         hid_move = 1'b0,
@@ -140,9 +143,15 @@ module gb_host #(
 	localparam [11:0] SET_ACT_INSERT= 12'h108;  // action: the disc back in
 	localparam [11:0] SET_MEMORY    = 12'h200;  // 0: 8 MB, 1: 16 MB, 2: 24 MB, 3: 32 MB
 	localparam [11:0] SET_VIDEO     = 12'h204;  // 0: NTSC, 1: VGA, 2: PAL
+	localparam [11:0] SET_MSPEED    = 12'h208;  // the mouse's speed (live): 0-5
+	localparam [11:0] SET_MACCEL    = 12'h20C;  // the mouse's acceleration (live): 0 off, 1 on
 
 	reg  [31:0] set_memory = 32'd3;
 	reg  [31:0] set_video  = 32'd0;
+	reg  [31:0] set_mspeed = 32'd3;
+	reg  [31:0] set_maccel = 32'd1;
+	assign mouse_speed = (set_mspeed > 32'd5) ? 3'd3 : set_mspeed[2:0];
+	assign mouse_accel = set_maccel != 32'd0;
 	reg  [15:0] act_reset_cnt = 16'd0;
 	reg  [23:0] act_eject_cnt = 24'd0;  // 0.17 s: the ROM looks every two ticks
 
@@ -185,7 +194,7 @@ module gb_host #(
 	// drops what the core does not take in time (the Mac LC port's notes).
 	// ---------------------------------------------------------------------
 	wire        is_rom   = (mem_address[31:28] == 4'h1);
-	wire        is_buf   = (mem_address[31:14] == 18'h08000);   // 0x2000_0000..3FFF
+	wire        is_buf   = (mem_address[31:17] == 15'h1000);    // 0x2000_0000..0x2001_FFFF
 	wire        is_nv    = (mem_address[31:13] == 19'h18000);   // 0x3000_0000..1FFF
 	wire        is_cmd   = (mem_address[31:12] == 20'hF0000) && (mem_address[11:5] == 7'd0);
 	wire        is_ccmd  = (mem_address[31:12] == 20'hF0001) && (mem_address[11:5] == 7'd0);
@@ -224,7 +233,7 @@ module gb_host #(
 	assign nv_wdata = mem_dataWrite;
 	assign buf_en    = mem_enable && !mem_done && !buf_pend && is_buf && !reset;
 	assign buf_we    = mem_write;
-	assign buf_addr  = mem_address[13:2];
+	assign buf_addr  = mem_address[16:2];
 	assign buf_wdata = mem_dataWrite;
 
 	// core->host command registers: gb_maccd loads the opcode and parameters,
@@ -236,6 +245,8 @@ module gb_host #(
 		case (a)
 			SET_MEMORY: local_read = set_memory;
 			SET_VIDEO:  local_read = set_video;
+			SET_MSPEED: local_read = set_mspeed;
+			SET_MACCEL: local_read = set_maccel;
 			12'h800:    local_read = 32'h50495031;   // "PIP1"
 			12'h804:    local_read = dbg_state;
 			12'h808:    local_read = rom_size;
@@ -346,11 +357,19 @@ module gb_host #(
 						else if (is_local) case (loc)
 							// actions count only while the Mac runs: settings
 							// are also written during setup
-							SET_ACT_RESET:  if (mem_dataWrite != 0 && !core_reset) act_reset_cnt <= 16'hFFFF;
+							// Restart Mac: the images looked at again too (a hard disk
+							// chosen in the menu while the core ran is presented
+							// only by a mount; the Mac is starting over anyway)
+							SET_ACT_RESET:  if (mem_dataWrite != 0 && !core_reset) begin
+								act_reset_cnt <= 16'hFFFF;
+								mount_req     <= 1'b1;
+							end
 							SET_ACT_EJECT:  if (mem_dataWrite != 0 && !core_reset) act_eject_cnt <= 24'd17_000_000;
 							SET_ACT_INSERT: if (mem_dataWrite != 0 && !core_reset) act_insert <= ~act_insert;
 							SET_MEMORY:    set_memory <= mem_dataWrite;
 							SET_VIDEO:     set_video  <= mem_dataWrite;
+							SET_MSPEED:    set_mspeed <= mem_dataWrite;
+							SET_MACCEL:    set_maccel <= mem_dataWrite;
 							default: ;
 						endcase
 					end else begin

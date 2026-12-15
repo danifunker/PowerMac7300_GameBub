@@ -863,6 +863,11 @@ always_ff @(posedge clk) begin
 	btb_new_meta_d  <= btb_new_meta;
 	btb_wtgt_data_d <= btb_wtgt_data;
 end
+// The metadata RAMs' one write port: the sweep's address and zeros, else the write's
+wire [BTB_SET_BITS-1:0] btb_meta_widx = btb_sweep ? btb_sweep_idx : btb_widx_d;
+wire btb_meta_we0 = btb_sweep | (btb_wr_meta_d & ~btb_wway_d);
+wire btb_meta_we1 = btb_sweep | (btb_wr_meta_d & btb_wway_d);
+wire [$bits(btb_meta_t)-1:0] btb_meta_wdata = btb_sweep ? '0 : btb_new_meta_d;
 
 // Whether the row read at this edge is the row written: the candidates
 // compared in parallel, the late grant/redirect control only selects.
@@ -898,14 +903,10 @@ always_ff @(posedge clk) begin
 	btb_forward0 <= btb_wr_meta_d & ~btb_wway_d & btb_write_read & ~reset;
 	btb_forward1 <= btb_wr_meta_d & btb_wway_d & btb_write_read & ~reset;
 	btb_write_meta <= btb_new_meta_d;
-	if (btb_sweep) begin
-		btb_meta0[btb_sweep_idx] <= '0;
-		btb_meta1[btb_sweep_idx] <= '0;
-	end
-	else begin
-		if (btb_wr_meta_d & ~btb_wway_d) btb_meta0[btb_widx_d] <= btb_new_meta_d;
-		if (btb_wr_meta_d & btb_wway_d) btb_meta1[btb_widx_d] <= btb_new_meta_d;
-	end
+	// one write port (the reset's sweep is a write of zeros through it): see
+	// patch_btb_meta_one_port
+	if (btb_meta_we0) btb_meta0[btb_meta_widx] <= btb_meta_wdata;
+	if (btb_meta_we1) btb_meta1[btb_meta_widx] <= btb_meta_wdata;
 	if (btb_wtgt_d & ~btb_wway_d) btb_target0[btb_widx_d] <= btb_wtgt_data_d;
 	if (btb_wtgt_d & btb_wway_d) btb_target1[btb_widx_d] <= btb_wtgt_data_d;
 	// replacement order a cycle late (a hint): the late commit decision
